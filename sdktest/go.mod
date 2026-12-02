@@ -39,6 +39,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/aws/smithy-go v1.28.13
 	github.com/googleapis/gax-go/v2 v2.27.0
+	github.com/gophercloud/gophercloud/v2 v2.16.0
 	github.com/microsoft/kiota-abstractions-go v1.12.3
 	github.com/microsoftgraph/msgraph-sdk-go v1.107.0
 	github.com/parallelworks/squall v0.0.0

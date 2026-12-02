@@ -21,7 +21,7 @@ failure replays from its seed.
 | Package | What it does |
 | --- | --- |
 | [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. |
-| [`access`](https://pkg.go.dev/github.com/parallelworks/squall/access) | Grants a set of permissions (Google Cloud IAM permissions, AWS IAM actions or Azure RBAC actions) and refuses calls that need one it lacks, with the error the cloud answers, including those a request's fields add and Azure's linked checks. Reports which permissions were needed but missing and which were granted but never used. |
+| [`access`](https://pkg.go.dev/github.com/parallelworks/squall/access) | Grants a set of permissions (Google Cloud IAM permissions, AWS IAM actions, Azure RBAC actions or OpenStack policy rules) and refuses calls that need one it lacks, with the error the cloud answers, including those a request's fields add and Azure's linked checks. Reports which permissions were needed but missing and which were granted but never used. |
 | [`aws/cur`](https://pkg.go.dev/github.com/parallelworks/squall/aws/cur) | AWS Cost and Usage Reports: report definitions (put with the API's field rules, a per-account limit and a check that the S3 bucket's policy allows report delivery, describe with pages, delete). |
 | [`aws/ec2`](https://pkg.go.dev/github.com/parallelworks/squall/aws/ec2) | Amazon EC2: instances (run with client tokens, describe with filters and pages, start, stop, terminate, change type or which attached volumes terminating deletes), images (describe, register from snapshots, deregister), instance types, EBS volumes (create, describe, attach, detach, delete), EBS snapshots (create, copy across regions, describe with filters and pages, delete), placement groups, tags, Elastic IP addresses (allocate, describe, release, associate with an interface or instance, disassociate), network interfaces (create with client tokens, describe, delete), and VPC networking: VPCs and their DNS attributes, subnets, availability zones, internet gateways (create, attach, detach, delete), NAT gateways on Elastic IP addresses, route tables with their routes and subnet associations, DHCP options, security groups (create, describe groups and rules with filters and pages, authorize and revoke ingress and egress rules, delete) with each VPC's default group, and VPC attachments to transit gateways the test sets up, refusing deletes with dependencies as EC2 does. |
 | [`aws/route53`](https://pkg.go.dev/github.com/parallelworks/squall/aws/route53) | Amazon Route 53: private hosted zones (create with caller references, get, list by name with pages, delete), their VPC associations, tags, and record sets (change in atomic batches with CREATE, UPSERT and DELETE, list with pages), and changes (get). |
@@ -35,6 +35,9 @@ failure replays from its seed.
 | [`gcp/servicenetworking`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/servicenetworking) | Service Networking: private service connections (create, list by network, patch with force, deleteConnection), checked against a `gcp/compute` server's networks and allocated ranges and peering the network there, and their long-running operations (get). |
 | [`gcp/serviceusage`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/serviceusage) | Service Usage: services (enable, disable, get, list by state) in projects seeded by the test and named by number or ID, and their long-running operations (get). |
 | [`gcp/storage`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/storage) | Cloud Storage: buckets (insert, get, list, patch labels, versioning, CORS, retention policies, soft delete policies, Requester Pays and uniform bucket-level access, lock a retention policy, delete with soft delete, list and restore soft-deleted ones), managed folders (insert, get, list with prefixes and pages, delete, empty unless allowNonEmpty) and objects (multipart and media uploads, get, patch and update metadata, temporary, event-based and default holds, object retention, list with versions or soft-deleted generations, delete by generation, restore). |
+| [`openstack/compute`](https://pkg.go.dev/github.com/parallelworks/squall/openstack/compute) | OpenStack Compute (Nova v2.1, microversions 2.1 to 2.96): servers (create with Nova's checks of flavors, images, networks, ports, fixed IPs and quotas, get, list with filters and pages, delete, start, stop) that build, end in `ERROR` with a fault, and attach to ports on an `openstack/network` server, and flavors (get, list with filters and pages). |
+| [`openstack/identity`](https://pkg.go.dev/github.com/parallelworks/squall/openstack/identity) | OpenStack Identity (Keystone v3): password tokens scoped to a project by ID or by name and domain, with a catalog of the endpoints the test adds, that expire on the server's clock or are revoked to make a client authenticate again; token validation and revocation; and regions (list, get). The compute and network stand-ins accept only the tokens it issued. |
+| [`openstack/network`](https://pkg.go.dev/github.com/parallelworks/squall/openstack/network) | OpenStack Networking (Neutron v2.0): networks, including shared and external ones, IPv4 subnets with Neutron's checks of CIDRs, gateways and allocation pools, ports with fixed IPs allocated from them, and floating IPs from external networks (associate, disassociate), with create, get, list with filters, sorting and pages, and delete, per-project visibility and quotas, and refused deletes of networks and subnets still in use. Deleting a port or its server leaves its floating IPs allocated, as Neutron does. |
 
 Coverage grows with use: each stand-in implements the methods someone needed,
 answers anything else with 404, and documents how faithful it is. Contributions
@@ -809,6 +812,36 @@ For Microsoft Graph:
   mark with `isInitial`, is the directory's `onmicrosoft.com` domain,
   whichever domain is the default, as Microsoft Entra documents; that it is
   the first such domain `WithDomains` sets is inferred.
+
+For OpenStack:
+
+- The stand-ins are served together as one cloud: `openstack/identity`
+  issues tokens and lists the others in its catalog with `AddEndpoint`, and
+  `openstack/compute` and `openstack/network` take it with `WithIdentity`, so
+  gophercloud's `openstack.AuthenticatedClient` and `NewComputeV2` and
+  `NewNetworkV2` find them as they would a real cloud. Each call acts in the
+  project its token is scoped to. Without `WithIdentity`, tokens are not
+  checked and calls act in one project, `demo` unless `WithProject` names
+  another.
+- A server's networks are checked when it is created, and its ports are made
+  on the network stand-in that `WithNetwork` names. A build that cannot
+  allocate an address ends in `ERROR` with Nova's fault message, and
+  `fault.FailOperation` on a create ends the build in `ERROR` with the fault's
+  status and message, so code that polls for `ACTIVE` sees the failure as it
+  would on a real cloud. Deleting a server deletes the ports it made, and the
+  floating IPs on them stay allocated, disassociated, as Neutron leaves them.
+- `WithSettleAfter(n)` keeps a new server in `BUILD`, a deleted one in
+  `task_state` `deleting`, and a stopping or starting one in `powering-off`
+  or `powering-on`, for `n` reads, or until the test calls `Settle`. By
+  default every change finishes before the call that makes it returns.
+- Nova's and Neutron's default quotas apply, and `WithQuota` changes them.
+  Nova and Neutron refuse request fields they do not know with 400, and so do
+  the stand-ins. Microversions change Nova's responses only in the fields
+  each package's documentation lists.
+- Fault method names are `{service}.{resource}.{action}`, such as
+  `compute.servers.create`, `network.floatingips.create` or
+  `identity.tokens.create`, and a rule's `Resource` is the call's path below
+  the API version, such as `servers/{id}`.
 
 ## Requirements
 
