@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.37.0](https://github.com/parallelworks/squall/compare/v0.36.0...v0.37.0) (2026-12-02)
+
+
+### Features
+
+* **azure:** VM updates and data disks, resource SKUs, and the AI Search and OpenAI ingestion data planes ([#116](https://github.com/parallelworks/squall/issues/116)) ([d49ad9a](https://github.com/parallelworks/squall/commit/d49ad9a95e00a9e297747f863d900f06dd6c50e5))
+* **compute:** instance group managers, resize requests, accelerator types and regional bulkInsert ([#115](https://github.com/parallelworks/squall/issues/115)) ([7463979](https://github.com/parallelworks/squall/commit/7463979f109af0eab88e934d9033e4f128bb6b8b))
+
 ## [0.36.0](https://github.com/parallelworks/squall/compare/v0.35.0...v0.36.0) (2026-11-06)
 
 
