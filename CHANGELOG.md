@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.0](https://github.com/parallelworks/squall/compare/v0.37.0...v0.38.0) (2026-12-02)
+
+
+### Features
+
+* **openstack:** identity, compute and network stand-ins ([#119](https://github.com/parallelworks/squall/issues/119)) ([64621fb](https://github.com/parallelworks/squall/commit/64621fb1448781bf0875e6ca47477215554e963c))
+
 ## [0.37.0](https://github.com/parallelworks/squall/compare/v0.36.0...v0.37.0) (2026-12-02)
 
 
