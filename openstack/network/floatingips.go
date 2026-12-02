@@ -13,6 +13,10 @@ var floatingIPListing = listing{"floatingips", "FloatingIP", []string{
 	"status", "project_id", "tenant_id",
 }}
 
+func fixedIPWithoutPort() *apiError {
+	return badRequest("Bad floatingip request: fixed_ip_address cannot be specified without a port_id.")
+}
+
 func (s *Server) createFloatingIP(c *call) (int, any, *apiError) {
 	attrs, err := body(c.r, "floatingip", "floating_network_id", "floating_ip_address", "subnet_id", "port_id",
 		"fixed_ip_address", "description", "tenant_id", "project_id")
@@ -41,6 +45,9 @@ func (s *Server) createFloatingIP(c *call) (int, any, *apiError) {
 	}
 	if req.FloatingNetworkID == nil {
 		return 0, nil, badRequest("Failed to parse request. Required attribute 'floating_network_id' not specified")
+	}
+	if deref(req.FixedIPAddress) != "" && deref(req.PortID) == "" {
+		return 0, nil, fixedIPWithoutPort()
 	}
 	project, err := owner(c, req.ProjectID, req.TenantID)
 	if err != nil {
@@ -193,6 +200,9 @@ func (s *Server) updateFloatingIP(c *call) (int, any, *apiError) {
 	}
 	if missing := s.allowed(c, "floatingips/"+id); missing != nil {
 		return 0, nil, policyDenied(missing)
+	}
+	if deref(req.FixedIPAddress) != "" && deref(req.PortID) == "" {
+		return 0, nil, fixedIPWithoutPort()
 	}
 	if _, ok := attrs["port_id"]; ok {
 		if portID := deref(req.PortID); portID == "" {

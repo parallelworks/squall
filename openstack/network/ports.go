@@ -423,17 +423,21 @@ func (s *Server) DevicePorts(device string) ([]Port, []FloatingIP) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var ports []Port
-	for _, id := range slices.Sorted(maps.Keys(s.ports)) {
-		if p := s.ports[id]; p.DeviceID == device {
+	for _, p := range s.ports {
+		if p.DeviceID == device {
 			ports = append(ports, p.clone())
 		}
 	}
+	if len(ports) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(ports, func(a, b Port) int { return strings.Compare(a.ID, b.ID) })
 	var fips []FloatingIP
-	for _, id := range slices.Sorted(maps.Keys(s.floatingIPs)) {
-		f := s.floatingIPs[id]
-		if slices.ContainsFunc(ports, func(p Port) bool { return p.ID == f.PortID }) {
+	for _, f := range s.floatingIPs {
+		if f.PortID != "" && slices.ContainsFunc(ports, func(p Port) bool { return p.ID == f.PortID }) {
 			fips = append(fips, *f)
 		}
 	}
+	slices.SortFunc(fips, func(a, b FloatingIP) int { return strings.Compare(a.ID, b.ID) })
 	return ports, fips
 }

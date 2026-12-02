@@ -2,6 +2,7 @@ package network
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -65,10 +66,12 @@ func (s *Server) list(c *call, l listing, items []json.Marshaler, match func(jso
 		return 0, nil, badRequest("Invalid input for operation: sort_dir must be asc or desc, not %q", sortDir)
 	}
 
+	var visible []map[string]any
 	out := []map[string]any{}
 	if s.allowed(c, l.key) == nil {
 		for _, item := range items {
 			m := fields(item)
+			visible = append(visible, m)
 			ok, err := matches(m, filters)
 			if err != nil {
 				return 0, nil, err
@@ -78,26 +81,29 @@ func (s *Server) list(c *call, l listing, items []json.Marshaler, match func(jso
 			}
 		}
 	}
-	if sortKey != "" && sortKey != "id" || sortDir == "desc" {
-		key := sortKey
-		if key == "" {
-			key = "id"
+	key := cmp.Or(sortKey, "id")
+	compare := func(a, b map[string]any) int {
+		c := cmp.Or(strings.Compare(str(a[key]), str(b[key])), strings.Compare(str(a["id"]), str(b["id"])))
+		if sortDir == "desc" {
+			return -c
 		}
-		slices.SortStableFunc(out, func(a, b map[string]any) int {
-			c := strings.Compare(str(a[key]), str(b[key]))
-			if c == 0 {
-				c = strings.Compare(str(a["id"]), str(b["id"]))
-			}
-			if sortDir == "desc" {
-				return -c
-			}
-			return c
-		})
+		return c
 	}
-	cut, full, found := osapi.Cut(out, func(m map[string]any) string { return str(m["id"]) }, page)
-	if !found {
-		return 0, nil, notFound(l.kind, page.Marker)
+	if key != "id" || sortDir == "desc" {
+		slices.SortStableFunc(out, compare)
 	}
+	if page.Marker != "" {
+		i := slices.IndexFunc(visible, func(m map[string]any) bool { return str(m["id"]) == page.Marker })
+		if i < 0 {
+			return 0, nil, notFound(l.kind, page.Marker)
+		}
+		j := slices.IndexFunc(out, func(m map[string]any) bool { return compare(m, visible[i]) > 0 })
+		if j < 0 {
+			j = len(out)
+		}
+		out, page.Marker = out[j:], ""
+	}
+	cut, full, _ := osapi.Cut(out, func(m map[string]any) string { return str(m["id"]) }, page)
 	body := map[string]any{l.key: cut}
 	if full {
 		body[l.key+"_links"] = osapi.NextLink(c.r, str(cut[len(cut)-1]["id"]))

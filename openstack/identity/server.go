@@ -57,7 +57,8 @@
 //
 // [WithPolicy] grants the caller a set of Keystone policy rules and refuses a
 // call that needs one it lacks with 403 Forbidden: identity:validate_token,
-// identity:revoke_token, identity:list_regions and identity:get_region.
+// or identity:check_token for a HEAD, identity:revoke_token,
+// identity:list_regions and identity:get_region.
 // Creating a token needs none. A call other than creating a token without a
 // valid X-Auth-Token answers 401 before the policy is asked.
 //

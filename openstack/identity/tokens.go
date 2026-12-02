@@ -3,6 +3,7 @@ package identity
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"slices"
 	"strings"
@@ -96,7 +97,11 @@ func (s *Server) route(pattern, method string, authenticated bool, h handler, pa
 			}
 		}
 		resource := strings.TrimPrefix(r.URL.Path, "/v3/")
-		if missing := s.policy.Check(access.Call{Method: method, Resource: resource, Needs: rules[method]}); missing != nil {
+		needs := rules[method]
+		if method == methodTokenValidate && r.Method == http.MethodHead {
+			needs = []string{"identity:check_token"}
+		}
+		if missing := s.policy.Check(access.Call{Method: method, Resource: resource, Needs: needs}); missing != nil {
 			writeError(w, r, forbidden(missing))
 			return
 		}
@@ -488,10 +493,7 @@ func (s *Server) getRegion(r *http.Request) (*response, *apiError) {
 }
 
 func fnv64(s string) uint64 {
-	h := uint64(14695981039346656037)
-	for _, c := range []byte(s) {
-		h ^= uint64(c)
-		h *= 1099511628211
-	}
-	return h
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(s))
+	return h.Sum64()
 }

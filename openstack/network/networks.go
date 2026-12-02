@@ -75,7 +75,7 @@ func (s *Server) createNetwork(c *call) (int, any, *apiError) {
 		return 0, nil, err
 	}
 	var extra []string
-	if req.Shared != nil {
+	if deref(req.Shared) {
 		extra = append(extra, "create_network:shared")
 	}
 	if req.External != nil {

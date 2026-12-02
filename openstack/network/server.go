@@ -79,7 +79,7 @@
 // a create, update or delete with 403 PolicyNotAuthorized, a get with 404, as
 // Neutron hides what the caller may not see, and a list by leaving the
 // resource out. Fields that Neutron guards with rules of their own add them:
-// create_network:shared, create_network:router:external,
+// create_network:shared when it is true, create_network:router:external,
 // create_port:fixed_ips, create_port:mac_address, create_port:device_owner,
 // create_port:allowed_address_pairs and
 // create_floatingip:floating_ip_address. Ports a compute stand-in makes are

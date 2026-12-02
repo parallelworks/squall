@@ -403,6 +403,9 @@ func parseNetworks(c *call, raw json.RawMessage, req *createRequest) *apiError {
 			if !isUUID(e.Port) {
 				return schemaError("networks", "Value: %s. 'port' is not a 'uuid'", e.Port)
 			}
+			if e.FixedIP != "" {
+				return badRequest("Specified Fixed IP '%s' cannot be used with port '%s': the two cannot be specified together.", e.FixedIP, e.Port)
+			}
 		case e.UUID == "":
 			return badRequest("Bad network format: missing 'uuid'")
 		case !isUUID(e.UUID):
@@ -597,9 +600,9 @@ func (s *Server) resolveNetworks(c *call, req *createRequest) *apiError {
 func (s *Server) attach(inst *instance, nets []networkRequest) *apiError {
 	if s.network == nil {
 		for _, n := range nets {
+			s.fakeAddrs++
 			addr := n.fixedIP
 			if !addr.IsValid() {
-				s.fakeAddrs++
 				addr = osapi.Addr4(10<<24 | s.fakeAddrs&(1<<24-1))
 			}
 			ref := n.uuid
@@ -832,10 +835,18 @@ func (s *Server) listServers(c *call) (int, any, *apiError) {
 		}
 	}
 	listed = slices.DeleteFunc(listed, func(inst *instance) bool { return !s.matches(inst, q, name, ip) })
-	cut, full, found := osapi.Cut(listed, func(i *instance) string { return i.ID }, page)
-	if !found {
-		return 0, nil, badRequest("Marker %s could not be found.", page.Marker)
+	if page.Marker != "" {
+		if !s.issued(page.Marker) {
+			return 0, nil, badRequest("Marker %s could not be found.", page.Marker)
+		}
+		if i := slices.IndexFunc(listed, func(inst *instance) bool { return inst.ID < page.Marker }); i >= 0 {
+			listed = listed[i:]
+		} else {
+			listed = nil
+		}
+		page.Marker = ""
 	}
+	cut, full, _ := osapi.Cut(listed, func(i *instance) string { return i.ID }, page)
 	servers := make([]map[string]any, 0, len(cut))
 	for _, inst := range cut {
 		if detail {
@@ -849,6 +860,13 @@ func (s *Server) listServers(c *call) (int, any, *apiError) {
 		body["servers_links"] = osapi.NextLink(c.r, cut[len(cut)-1].ID)
 	}
 	return http.StatusOK, body, nil
+}
+
+// issued reports whether id names a server s made, even one since deleted, as
+// Nova takes such a marker. The caller holds s.mu.
+func (s *Server) issued(id string) bool {
+	n, err := strconv.ParseUint(id[strings.LastIndexByte(id, '-')+1:], 16, 64)
+	return err == nil && n >= 1 && n <= s.nextID && id == osapi.UUID(service, kindInstance, n)
 }
 
 // matches reports whether inst passes the list filters in q. The caller holds
@@ -926,6 +944,9 @@ func (s *Server) deleteServer(c *call) (int, any, *apiError) {
 		s.fail(inst, c.opFault)
 		return http.StatusNoContent, nil, nil
 	}
+	if inst.TaskState == "deleting" && inst.pending != nil {
+		return http.StatusNoContent, nil, nil
+	}
 	inst.TaskState = "deleting"
 	s.begin(inst, func() {
 		if s.network != nil {
@@ -965,11 +986,11 @@ func (s *Server) power(c *call, action, rule, from, task, status, to string, pow
 	if err := s.allowed(c, "servers/"+id+"/action", rule); err != nil {
 		return 0, nil, err
 	}
-	if inst.TaskState != "" {
-		return 0, nil, conflict("Cannot '%s' instance %s while it is in task_state %s", action, id, inst.TaskState)
-	}
 	if inst.VMState != from {
 		return 0, nil, conflict("Cannot '%s' instance %s while it is in vm_state %s", action, id, inst.VMState)
+	}
+	if inst.TaskState != "" {
+		return 0, nil, conflict("Cannot '%s' instance %s while it is in task_state %s", action, id, inst.TaskState)
 	}
 	if c.opFault != nil {
 		return http.StatusAccepted, nil, nil
