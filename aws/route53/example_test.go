@@ -38,3 +38,24 @@ func Example() {
 	// zone exists: cluster.internal. 2 record sets
 	// #1 route53.CreateHostedZone cluster.internal.: lose response
 }
+
+// A zone without VPCs is public, with four name servers from its delegation
+// set. Seeding more than 100 zones makes ListHostedZonesByName answer in pages
+// even when the caller sends no maxitems.
+func ExampleServer_PutHostedZone() {
+	s := route53.New()
+	z, err := s.PutHostedZone(route53.HostedZone{Name: "example.com"})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(z.Name, z.Private, z.NameServers)
+	for i := range 150 {
+		if _, err := s.PutHostedZone(route53.HostedZone{Name: fmt.Sprintf("zone-%d.example.org", i)}); err != nil {
+			panic(err)
+		}
+	}
+	fmt.Println(len(s.HostedZones()), "zones")
+	// Output:
+	// example.com. false [ns-1537.awsdns-00.co.uk ns-1.awsdns-00.com ns-1025.awsdns-00.org ns-513.awsdns-00.net]
+	// 151 zones
+}
