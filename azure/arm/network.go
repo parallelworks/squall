@@ -55,6 +55,8 @@ type nicState struct {
 	nsg     string
 	// vm is the ID of the VM the interface is attached to, if any.
 	vm string
+	// pe is the ID of the private endpoint that made the interface, if any.
+	pe string
 }
 
 type ipConfig struct {
@@ -258,6 +260,9 @@ func (s *Server) putNetwork(k *kind) handler {
 // prepareNIC validates p as the new body of the interface res, and returns
 // how to apply it. The caller holds s.mu.
 func (s *Server) prepareNIC(res *resource, p *parsed) (func(), *apiError) {
+	if res.nic != nil && res.nic.pe != "" {
+		return nil, unsupported("network interface %s belongs to private endpoint %s, which manages it; only its tags can be changed", res.id, res.nic.pe)
+	}
 	raw, err := objects(p.props, "ipConfigurations")
 	if err != nil {
 		return nil, err
@@ -507,8 +512,8 @@ func (s *Server) checkUnused(res *resource) *apiError {
 				res.id, user)
 		}
 	case nicKind:
-		if res.nic.vm != "" {
-			return nicInUse(res.id, res.nic.vm)
+		if user := cmp.Or(res.nic.vm, res.nic.pe); user != "" {
+			return nicInUse(res.id, user)
 		}
 	case subnetKind:
 		if user := s.subnetUser(res.id); user != "" {
@@ -530,6 +535,8 @@ func (s *Server) checkUnused(res *resource) *apiError {
 		return s.lbInUse(res)
 	case netappAccountKind, poolKind, galleryKind, galleryImageKind:
 		return s.nestedInUse(res)
+	case galleryVersionKind:
+		return s.versionDeletionBlocked(res)
 	case backupVaultKind, backupPolicyKind, snapshotPolicyKind, volumeGroupKind:
 		return s.netappChildInUse(res)
 	case diskKind:
@@ -647,7 +654,7 @@ func (s *Server) renderNetwork(res *resource) map[string]any {
 			props["ipConfiguration"] = ref(user)
 		}
 	case peKind:
-		renderPE(res, props)
+		s.renderPE(res, props)
 	case vnetKind:
 		s.renderVNet(res, props)
 	case natKind:
@@ -669,6 +676,9 @@ func (s *Server) renderNIC(res *resource, props map[string]any) {
 	props["ipConfigurations"] = configs
 	if res.nic.nsg != "" {
 		props["networkSecurityGroup"] = ref(res.nic.nsg)
+	}
+	if res.nic.pe != "" {
+		props["privateEndpoint"] = ref(res.nic.pe)
 	}
 	if vm := res.nic.vm; vm != "" {
 		props["virtualMachine"] = ref(vm)
@@ -761,7 +771,9 @@ type NetworkInterface struct {
 	PrivateIPAddresses []string
 	// VirtualMachine is the ID of the VM it is attached to, if any.
 	VirtualMachine string
-	Tags           map[string]string
+	// PrivateEndpoint is the ID of the private endpoint that made it, if any.
+	PrivateEndpoint string
+	Tags            map[string]string
 }
 
 // NetworkInterfaces returns the network interfaces the server holds, not
@@ -774,7 +786,7 @@ func (s *Server) NetworkInterfaces() []NetworkInterface {
 		if res.nic == nil {
 			continue
 		}
-		n := NetworkInterface{ID: res.id, VirtualMachine: res.nic.vm, Tags: maps.Clone(res.tags)}
+		n := NetworkInterface{ID: res.id, VirtualMachine: res.nic.vm, PrivateEndpoint: res.nic.pe, Tags: maps.Clone(res.tags)}
 		for _, ic := range res.nic.configs {
 			n.PrivateIPAddresses = append(n.PrivateIPAddresses, ic.address.String())
 		}

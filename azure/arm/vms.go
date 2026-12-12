@@ -221,6 +221,9 @@ func (s *Server) putVM(c *call) (*reply, *apiError) {
 		if vm := target.nic.vm; vm != "" && key(vm) != key(id) {
 			return nil, nicInUse(target.name, vm)
 		}
+		if pe := target.nic.pe; pe != "" {
+			return nil, nicInUse(target.name, pe)
+		}
 	}
 	if status == http.StatusCreated {
 		if d := s.settled(refID(b.osDisk, "managedDisk")); d != nil && d.disk != nil && d.disk.vm != "" {
@@ -517,7 +520,42 @@ func (s *Server) listVMs(c *call) (*reply, *apiError) {
 	if err := s.readableGroup(c); err != nil {
 		return nil, err
 	}
-	return ok(listBody(s.listed(c, vmKind), func(res *resource) any { return s.renderVM(res, expand) })), nil
+	return s.pageResources(c, s.listed(c, vmKind), func(res *resource) any { return s.renderVM(res, expand) })
+}
+
+// listAllVMs lists the VMs in the call's subscription. It takes the options
+// Azure documents for the call: statusOnly, a $filter on a Flexible scale
+// set's ID, and $expand=instanceView only with that filter.
+func (s *Server) listAllVMs(c *call) (*reply, *apiError) {
+	scaleSet := ""
+	if f := c.query("$filter"); f != "" {
+		id, rest, err := filterClause(f, "virtualMachineScaleSet/id")
+		if err != nil || strings.TrimSpace(rest) != "" {
+			return nil, unsupported("the $filter '%s' is not supported; use virtualMachineScaleSet/id eq '{id}'", f)
+		}
+		scaleSet = id
+	}
+	expand := c.query("$expand")
+	if err := checkExpand(expand, "instanceView"); err != nil {
+		return nil, err
+	}
+	if expand != "" && scaleSet == "" {
+		return nil, invalidParameter("$expand", "The $expand option instanceView can only be specified with a valid $filter option.")
+	}
+	switch v := c.query("statusOnly"); v {
+	case "", "false":
+	case "true":
+		expand = "instanceView"
+	default:
+		return nil, invalidParameter("statusOnly", "The value '%s' of parameter 'statusOnly' is not valid.", v)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	items := s.listedInSubscription(c, vmKind)
+	if scaleSet != "" {
+		items = slices.DeleteFunc(items, func(res *resource) bool { return key(refID(res.props, "virtualMachineScaleSet")) != key(scaleSet) })
+	}
+	return s.pageByID(c, items, func(res *resource) any { return s.renderVM(res, expand) })
 }
 
 // powerVM deallocates, powers off or starts a VM.

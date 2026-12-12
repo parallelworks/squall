@@ -70,6 +70,10 @@ type instance struct {
 	latest       bool
 	disk         string
 	nics         []*instanceNIC
+	// dataDisks are its data disks as it shows them.
+	dataDisks []any
+	// pending is the update in progress, if any.
+	pending *operation
 }
 
 type instanceNIC struct {
@@ -421,7 +425,7 @@ func (s *Server) rescale(c *call, res *resource, capacity, status int, state str
 			inst.state = stateSucceeded
 		}
 		for _, inst := range removed {
-			s.dropInstance(sc, inst)
+			s.dropInstance(res, inst)
 		}
 	})
 	if op.status == opInProgress {
@@ -480,14 +484,18 @@ func (s *Server) checkScaleOut(nics []nicConfig, n int) *apiError {
 	return s.checkFree(subnets, public, "")
 }
 
-// dropInstance removes a VM from its scale set. The caller holds s.mu.
-func (s *Server) dropInstance(sc *scaleSet, inst *instance) {
-	s.releaseInstance(inst)
-	delete(sc.instances, inst.index)
+// dropInstance removes a VM from the scale set res. The caller holds s.mu.
+func (s *Server) dropInstance(res *resource, inst *instance) {
+	s.releaseInstance(res, inst)
+	delete(res.scale.instances, inst.index)
 }
 
-// releaseInstance frees a scale set VM's addresses. The caller holds s.mu.
-func (s *Server) releaseInstance(inst *instance) {
+// releaseInstance frees the addresses of a VM of the scale set res, and
+// releases its data disks, deleting those whose deleteOption is Delete. The
+// caller holds s.mu.
+func (s *Server) releaseInstance(res *resource, inst *instance) {
+	s.finish(inst.pending)
+	s.releaseDisks(inst.id(res), inst.dataDisks)
 	for _, nic := range inst.nics {
 		for _, ip := range nic.ips {
 			s.releasePrivate(ip.spec.subnet, ip.address)
@@ -600,7 +608,7 @@ func (s *Server) listScaleSets(c *call) (*reply, *apiError) {
 	if err := s.readableGroup(c); err != nil {
 		return nil, err
 	}
-	return ok(listBody(s.listed(c, vmssKind), func(res *resource) any { return s.renderScaleSet(res) })), nil
+	return s.pageResources(c, s.listed(c, vmssKind), func(res *resource) any { return s.renderScaleSet(res) })
 }
 
 func (s *Server) deleteScaleSet(c *call) (*reply, *apiError) {
@@ -667,7 +675,7 @@ func (s *Server) deleteInstances(c *call) (*reply, *apiError) {
 	}
 	op := s.change(c, res, computeOps(c, res.loc), http.StatusNoContent, stateUpdating, func() {
 		for _, inst := range doomed {
-			s.dropInstance(sc, inst)
+			s.dropInstance(res, inst)
 		}
 	})
 	if c.opFault == nil {
@@ -735,6 +743,11 @@ func (s *Server) renderInstance(res *resource, inst *instance, expand bool) map[
 		"osType": osType, "name": inst.disk, "createOption": "FromImage",
 		"managedDisk": map[string]any{"id": diskID(res.sub, res.group, inst.disk)},
 	}
+	dataDisks := inst.dataDisks
+	if dataDisks == nil {
+		dataDisks = []any{}
+	}
+	storage["dataDisks"] = dataDisks
 	props["storageProfile"] = storage
 	instOS := maps.Clone(os)
 	if instOS == nil {
@@ -784,7 +797,12 @@ func (s *Server) listInstances(c *call) (*reply, *apiError) {
 		return nil, err
 	}
 	expand := c.query("$expand") != ""
-	return ok(listBody(res.scale.sorted(), func(inst *instance) any { return s.renderInstance(res, inst, expand) })), nil
+	observe := s.observer()
+	for _, inst := range res.scale.instances {
+		observe(inst.pending)
+	}
+	return page(c, res.scale.sorted(), func(inst *instance) string { return fmt.Sprintf("%020d", inst.index) }, s.pageSize, opaqueTokens,
+		func(inst *instance) any { return s.renderInstance(res, inst, expand) })
 }
 
 // readInstance returns the scale set and VM the call names, counting the read. The caller holds s.mu.
@@ -798,6 +816,7 @@ func (s *Server) readInstance(c *call) (*resource, *instance, *apiError) {
 	if convErr != nil || inst == nil {
 		return nil, nil, instanceNotFound()
 	}
+	s.observe(inst.pending)
 	return res, inst, nil
 }
 

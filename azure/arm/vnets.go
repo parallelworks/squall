@@ -562,7 +562,7 @@ func (s *Server) listNetwork(k *kind) handler {
 		if err := s.readableGroup(c); err != nil {
 			return nil, err
 		}
-		return ok(listBody(s.listed(c, k), func(res *resource) any { return s.renderNetwork(res) })), nil
+		return s.pageResources(c, s.listed(c, k), func(res *resource) any { return s.renderNetwork(res) })
 	}
 }
 
@@ -572,7 +572,7 @@ func (s *Server) listNetworkInSubscription(k *kind) handler {
 	return func(c *call) (*reply, *apiError) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return ok(listBody(s.listedInSubscription(c, k), func(res *resource) any { return s.renderNetwork(res) })), nil
+		return s.pageByID(c, s.listedInSubscription(c, k), func(res *resource) any { return s.renderNetwork(res) })
 	}
 }
 
@@ -587,7 +587,7 @@ func (s *Server) listSubnets(c *call) (*reply, *apiError) {
 	if vnet == nil || vnet.kind != vnetKind {
 		return nil, resourceNotFound(vnetKind.typ, c.val("vnet"), c.val("rg"))
 	}
-	return ok(listBody(s.subnetsOf(vnet), func(res *resource) any { return renderSubnet(res) })), nil
+	return s.pageResources(c, s.subnetsOf(vnet), func(res *resource) any { return renderSubnet(res) })
 }
 
 // VirtualNetwork is a snapshot of a virtual network.

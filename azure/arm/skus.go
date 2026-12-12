@@ -63,7 +63,7 @@ func (s *Server) listSKUs(c *call) (*reply, *apiError) {
 			items = append(items, sku)
 		}
 	}
-	return ok(listBody(items, renderResourceSKU)), nil
+	return pageFixed(s, c, items, renderResourceSKU)
 }
 
 func renderResourceSKU(sku ResourceSKU) any {

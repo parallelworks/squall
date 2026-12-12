@@ -35,16 +35,26 @@ type dataDiskPlan struct {
 // ask the VM id to hold, and checks that each can be attached. existing is
 // the VM as it was, or nil for a new one. The caller holds s.mu.
 func (s *Server) planDataDisks(existing *resource, id string, props map[string]any) (*dataDiskPlan, *apiError) {
+	var kept []any
+	if existing != nil {
+		kept = recordedDataDisks(existing)
+	}
+	return s.planDisks(kept, existing == nil, id, props)
+}
+
+// planDisks is planDataDisks for the VM id, which holds the data disks kept,
+// or is created when created is set. The caller holds s.mu.
+func (s *Server) planDisks(kept []any, created bool, id string, props map[string]any) (*dataDiskPlan, *apiError) {
 	sp, err := object(props, "storageProfile")
 	if err != nil {
 		return nil, err
 	}
 	plan := &dataDiskPlan{}
 	if _, plan.set = sp["dataDisks"]; !plan.set {
-		if existing == nil {
+		if created {
 			plan.set = true
 		} else {
-			plan.kept = recordedDataDisks(existing)
+			plan.kept = kept
 		}
 		return plan, nil
 	}
@@ -112,43 +122,7 @@ func recordedDataDisks(vm *resource) []any {
 func (s *Server) applyDataDisks(vm *resource, plan *dataDiskPlan) {
 	listed := plan.kept
 	if plan.set {
-		listed = []any{}
-		held := map[string]bool{}
-		for _, d := range plan.disks {
-			if d.detach {
-				continue
-			}
-			body := d.body
-			body["toBeDetached"] = false
-			if str(body, "deleteOption") == "" {
-				body["deleteOption"] = "Detach"
-			}
-			name := d.id[strings.LastIndex(d.id, "/")+1:]
-			if d.disk != nil {
-				md, _ := body["managedDisk"].(map[string]any)
-				md = maps.Clone(md)
-				md["id"] = d.disk.id
-				body["managedDisk"] = md
-				name = d.disk.name
-				if size, ok := d.disk.props["diskSizeGB"]; ok {
-					body["diskSizeGB"] = size
-				}
-				if key(d.disk.disk.vm) != key(vm.id) {
-					d.disk.disk.vm, d.disk.disk.owned = vm.id, s.now()
-				}
-				held[key(d.disk.id)] = true
-			}
-			if str(body, "name") == "" {
-				body["name"] = name
-			}
-			listed = append(listed, body)
-		}
-		os := key(refID(osDiskOf(vm), "managedDisk"))
-		for _, res := range s.resources {
-			if res.disk != nil && key(res.disk.vm) == key(vm.id) && !held[key(res.id)] && key(res.id) != os {
-				res.disk.vm, res.disk.owned = "", s.now()
-			}
-		}
+		listed = s.attachDisks(vm.id, refID(osDiskOf(vm), "managedDisk"), plan)
 	}
 	sp, _ := vm.props["storageProfile"].(map[string]any)
 	sp = maps.Clone(sp)
@@ -163,16 +137,66 @@ func (s *Server) applyDataDisks(vm *resource, plan *dataDiskPlan) {
 	vm.props["storageProfile"] = sp
 }
 
+// attachDisks gives the VM holder, whose OS disk is osDisk, the data disks
+// plan names, attaching the ones it did not hold and releasing the others
+// but its OS disk, and returns them as the VM shows them. The caller holds s.mu.
+func (s *Server) attachDisks(holder, osDisk string, plan *dataDiskPlan) []any {
+	listed := []any{}
+	held := map[string]bool{}
+	for _, d := range plan.disks {
+		if d.detach {
+			continue
+		}
+		body := d.body
+		body["toBeDetached"] = false
+		if str(body, "deleteOption") == "" {
+			body["deleteOption"] = "Detach"
+		}
+		name := d.id[strings.LastIndex(d.id, "/")+1:]
+		if d.disk != nil {
+			md, _ := body["managedDisk"].(map[string]any)
+			md = maps.Clone(md)
+			md["id"] = d.disk.id
+			body["managedDisk"] = md
+			name = d.disk.name
+			if size, ok := d.disk.props["diskSizeGB"]; ok {
+				body["diskSizeGB"] = size
+			}
+			if key(d.disk.disk.vm) != key(holder) {
+				d.disk.disk.vm, d.disk.disk.owned = holder, s.now()
+			}
+			held[key(d.disk.id)] = true
+		}
+		if str(body, "name") == "" {
+			body["name"] = name
+		}
+		listed = append(listed, body)
+	}
+	for _, res := range s.resources {
+		if res.disk != nil && key(res.disk.vm) == key(holder) && !held[key(res.id)] && key(res.id) != key(osDisk) {
+			res.disk.vm, res.disk.owned = "", s.now()
+		}
+	}
+	return listed
+}
+
 // releaseDataDisks detaches the VM vm, which is being deleted, from its data
 // disks, deleting those whose deleteOption is Delete. The caller holds s.mu.
 func (s *Server) releaseDataDisks(vm *resource) {
+	s.releaseDisks(vm.id, recordedDataDisks(vm))
+}
+
+// releaseDisks detaches the VM holder, which is being deleted, from the disks
+// it holds, deleting those whose deleteOption in listed, its data disks as it
+// shows them, is Delete. The caller holds s.mu.
+func (s *Server) releaseDisks(holder string, listed []any) {
 	deleting := map[string]bool{}
-	for _, d := range recordedDataDisks(vm) {
+	for _, d := range listed {
 		body, _ := d.(map[string]any)
 		deleting[key(refID(body, "managedDisk"))] = strings.EqualFold(str(body, "deleteOption"), "Delete")
 	}
 	for _, res := range s.resources {
-		if res.disk == nil || key(res.disk.vm) != key(vm.id) {
+		if res.disk == nil || key(res.disk.vm) != key(holder) {
 			continue
 		}
 		res.disk.vm, res.disk.owned = "", s.now()
