@@ -70,10 +70,10 @@ func create(t *testing.T, c *iamapi.Service, id, displayName string) *iamapi.Ser
 
 func TestCreateAndGetByEveryName(t *testing.T) {
 	s, c := setup(t)
-	sa := create(t, c, "mgmt-r1", "Service Account for Bucket b")
-	const email = "mgmt-r1@my-project.iam.gserviceaccount.com"
+	sa := create(t, c, "uploader", "Uploads")
+	const email = "uploader@my-project.iam.gserviceaccount.com"
 	if sa.Email != email || sa.Name != "projects/my-project/serviceAccounts/"+email || sa.ProjectId != project ||
-		sa.DisplayName != "Service Account for Bucket b" || len(sa.UniqueId) != 21 || sa.Oauth2ClientId != sa.UniqueId || sa.Etag == "" || sa.Disabled {
+		sa.DisplayName != "Uploads" || len(sa.UniqueId) != 21 || sa.Oauth2ClientId != sa.UniqueId || sa.Etag == "" || sa.Disabled {
 		t.Fatalf("create = %+v", sa)
 	}
 	for _, name := range []string{
@@ -98,10 +98,10 @@ func TestCreateAndGetByEveryName(t *testing.T) {
 
 func TestCreateConflictThenGet(t *testing.T) {
 	_, c := setup(t)
-	first := create(t, c, "mgmt-r1", "first")
-	_, err := c.Projects.ServiceAccounts.Create("projects/"+project, &iamapi.CreateServiceAccountRequest{AccountId: "mgmt-r1"}).Context(t.Context()).Do()
+	first := create(t, c, "uploader", "first")
+	_, err := c.Projects.ServiceAccounts.Create("projects/"+project, &iamapi.CreateServiceAccountRequest{AccountId: "uploader"}).Context(t.Context()).Do()
 	if code, status := apiError(err); code != http.StatusConflict || status != "ALREADY_EXISTS" ||
-		!strings.Contains(err.Error(), "Service account mgmt-r1 already exists within project projects/my-project.") {
+		!strings.Contains(err.Error(), "Service account uploader already exists within project projects/my-project.") {
 		t.Fatalf("second create = %v, want 409 ALREADY_EXISTS", err)
 	}
 	got, err := c.Projects.ServiceAccounts.Get("projects/my-project/serviceAccounts/" + first.Email).Context(t.Context()).Do()
@@ -112,7 +112,7 @@ func TestCreateConflictThenGet(t *testing.T) {
 
 func TestAccountIDRules(t *testing.T) {
 	s, c := setup(t)
-	for _, id := range []string{"ro-r1", "a234567890123456789012345678901", "1abcdef", "Abcdef", "abc_def", "abcdef-", ""} {
+	for _, id := range []string{"short", "a234567890123456789012345678901", "1abcdef", "Abcdef", "abc_def", "abcdef-", ""} {
 		_, err := c.Projects.ServiceAccounts.Create("projects/"+project, &iamapi.CreateServiceAccountRequest{AccountId: id}).Context(t.Context()).Do()
 		if code, status := apiError(err); code != http.StatusBadRequest || status != "INVALID_ARGUMENT" {
 			t.Errorf("create %q = %v, want 400 INVALID_ARGUMENT", id, err)
@@ -146,7 +146,7 @@ func TestUnknownAccounts(t *testing.T) {
 	if code, _ := apiError(err); code != http.StatusForbidden {
 		t.Errorf("create in a project the server does not hold = %v, want 403", err)
 	}
-	_, err = c.Projects.ServiceAccounts.Get("projects/my-project/serviceAccounts/mgmt-r1").Context(t.Context()).Do()
+	_, err = c.Projects.ServiceAccounts.Get("projects/my-project/serviceAccounts/uploader").Context(t.Context()).Do()
 	if code, _ := apiError(err); code != http.StatusBadRequest {
 		t.Errorf("get by account ID = %v, want 400", err)
 	}
@@ -198,7 +198,7 @@ func TestListPages(t *testing.T) {
 func TestDeleteAndUndelete(t *testing.T) {
 	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	s, c := setup(t, iam.WithClock(func() time.Time { return now }))
-	sa := create(t, c, "mgmt-r1", "")
+	sa := create(t, c, "uploader", "")
 	name := "projects/my-project/serviceAccounts/" + sa.Email
 	if _, err := c.Projects.ServiceAccounts.Delete(name).Context(t.Context()).Do(); err != nil {
 		t.Fatal(err)
@@ -216,7 +216,7 @@ func TestDeleteAndUndelete(t *testing.T) {
 	if _, err := c.Projects.ServiceAccounts.Delete(name).Context(t.Context()).Do(); err != nil {
 		t.Fatal(err)
 	}
-	again := create(t, c, "mgmt-r1", "")
+	again := create(t, c, "uploader", "")
 	if again.UniqueId == sa.UniqueId {
 		t.Fatal("a new account under a deleted one's name has its unique ID")
 	}
@@ -236,7 +236,7 @@ func TestDeleteAndUndelete(t *testing.T) {
 
 func TestDisableAndEnable(t *testing.T) {
 	s, c := setup(t)
-	sa := create(t, c, "mgmt-r1", "")
+	sa := create(t, c, "uploader", "")
 	if _, err := c.Projects.ServiceAccounts.Disable("projects/-/serviceAccounts/"+sa.Email, &iamapi.DisableServiceAccountRequest{}).Context(t.Context()).Do(); err != nil {
 		t.Fatal(err)
 	}
@@ -323,12 +323,12 @@ func TestKeys(t *testing.T) {
 func TestLostCreateResponse(t *testing.T) {
 	faults := fault.New().Add(fault.Rule{
 		Method:   "iam.projects.serviceAccounts.create",
-		Resource: "projects/my-project/serviceAccounts/mgmt-r1@my-project.iam.gserviceaccount.com",
+		Resource: "projects/my-project/serviceAccounts/uploader@my-project.iam.gserviceaccount.com",
 		Nth:      1,
 		Fault:    fault.LoseResponse(),
 	})
 	s, c := setup(t, iam.WithFaults(faults))
-	req := &iamapi.CreateServiceAccountRequest{AccountId: "mgmt-r1"}
+	req := &iamapi.CreateServiceAccountRequest{AccountId: "uploader"}
 	if _, err := c.Projects.ServiceAccounts.Create("projects/"+project, req).Context(t.Context()).Do(); err == nil {
 		t.Fatal("create with a lost response succeeded")
 	}
@@ -336,7 +336,7 @@ func TestLostCreateResponse(t *testing.T) {
 	if code, _ := apiError(err); code != http.StatusConflict {
 		t.Fatalf("retried create = %v, want 409", err)
 	}
-	sa, err := c.Projects.ServiceAccounts.Get("projects/my-project/serviceAccounts/mgmt-r1@my-project.iam.gserviceaccount.com").Context(t.Context()).Do()
+	sa, err := c.Projects.ServiceAccounts.Get("projects/my-project/serviceAccounts/uploader@my-project.iam.gserviceaccount.com").Context(t.Context()).Do()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestLostCreateResponse(t *testing.T) {
 func TestFailedDeleteTookEffect(t *testing.T) {
 	faults := fault.New().Add(fault.Rule{Method: "iam.projects.serviceAccounts.delete", Nth: 1, Fault: fault.FailAfter(http.StatusInternalServerError)})
 	_, c := setup(t, iam.WithFaults(faults))
-	sa := create(t, c, "mgmt-r1", "")
+	sa := create(t, c, "uploader", "")
 	_, err := c.Projects.ServiceAccounts.Delete(sa.Name).Context(t.Context()).Do()
 	if code, _ := apiError(err); code != http.StatusInternalServerError {
 		t.Fatalf("delete = %v, want 500", err)
@@ -362,7 +362,7 @@ func TestFailedDeleteTookEffect(t *testing.T) {
 func TestPolicyRefusals(t *testing.T) {
 	policy := access.Allow("iam.serviceAccounts.create", "iam.serviceAccountKeys.list")
 	s, c := setup(t, iam.WithPolicy(policy))
-	sa := create(t, c, "mgmt-r1", "")
+	sa := create(t, c, "uploader", "")
 	_, err := c.Projects.ServiceAccounts.Delete(sa.Name).Context(t.Context()).Do()
 	if code, status := apiError(err); code != http.StatusForbidden || status != "PERMISSION_DENIED" || !strings.Contains(err.Error(), "iam.serviceAccounts.delete") {
 		t.Fatalf("delete without permission = %v", err)
