@@ -83,10 +83,14 @@ func topLevel(id string) string {
 	return ""
 }
 
-// movedID is the ID the resource id takes in the group dst.
+// movedID is the ID the resource id takes in the group dst. It works on the
+// ID's segments, as lower-casing some runes changes their length in bytes.
 func movedID(id string, dst *group) string {
-	at := strings.Index(key(id), "/providers/")
-	return dst.id + id[at:]
+	parts := strings.SplitN(strings.TrimPrefix(id, "/"), "/", 5)
+	if len(parts) < 5 {
+		return id
+	}
+	return dst.id + "/" + parts[4]
 }
 
 // moveResources moves resources between groups, or with move false
@@ -139,6 +143,17 @@ func (s *Server) moveResources(move bool) handler {
 			for _, g := range []*group{src, dst} {
 				if g.moving == op {
 					g.moving = nil
+				}
+			}
+			// A validation does not hold the groups, so either may have gone while it ran.
+			for _, g := range []*group{src, dst} {
+				if s.groups[key(g.sub+"/"+g.name)] != g {
+					e := groupNotFound(g.name)
+					e.Status = http.StatusBadRequest
+					return e
+				}
+				if g.state == stateDeleting {
+					return groupBeingDeleted(g.name)
 				}
 			}
 			if err := s.checkMove(c.val("sub"), moving, src, dst); err != nil {
@@ -366,23 +381,47 @@ func rebase(r *resource, from, to string, dst *group) {
 }
 
 // rebaseID returns id with the resource ID from, or its prefix up to a
-// slash, replaced by to, matching without regard to case.
+// slash, replaced by to, matching segments without regard to case.
 func rebaseID(id, from, to string) string {
-	if len(id) < len(from) || !strings.EqualFold(id[:len(from)], from) || len(id) > len(from) && id[len(from)] != '/' {
+	if !strings.HasPrefix(id, "/") {
 		return id
 	}
-	return to + id[len(from):]
+	ids, froms := strings.Split(id, "/"), strings.Split(from, "/")
+	if len(ids) < len(froms) {
+		return id
+	}
+	for i, f := range froms {
+		if !strings.EqualFold(ids[i], f) {
+			return id
+		}
+	}
+	if len(ids) == len(froms) {
+		return to
+	}
+	return to + "/" + strings.Join(ids[len(froms):], "/")
 }
 
 // rewriteRefs points the references to the resource from, and what it holds,
-// at to: those in the bodies the server records, and the disks, snapshots,
-// image versions, interfaces and load balancers made from or using it. The
-// caller holds s.mu.
+// at to: those in the bodies the server records, scale set VMs' data disks
+// and Cost Management exports included, groups' managedBy, and the disks,
+// snapshots, image versions, interfaces and load balancers made from or
+// using it. The caller holds s.mu.
 func (s *Server) rewriteRefs(from, to string) {
 	re := func(id string) string { return rebaseID(id, from, to) }
+	for _, g := range s.groups {
+		g.managedBy = re(g.managedBy)
+	}
+	for _, e := range s.exports {
+		rewriteJSON(e.props, from, to)
+	}
 	for _, r := range s.resources {
 		rewriteJSON(r.props, from, to)
 		rewriteJSON(r.top, from, to)
+		if r.scale != nil {
+			for _, inst := range r.scale.instances {
+				rewriteJSON(inst.dataDisks, from, to)
+			}
+		}
 		if r.disk != nil {
 			r.disk.source = re(r.disk.source)
 		}
