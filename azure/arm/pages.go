@@ -79,8 +79,10 @@ func (s *Server) pageByID(c *call, items []*resource, render func(*resource) any
 	return page(c, items, func(res *resource) string { return key(res.id) }, s.pageSize, opaqueTokens, render)
 }
 
-// pageInOrder answers items in the order given, a page of [WithPageSize] at a time.
-func pageInOrder[T any](s *Server, c *call, items []T, render func(T) any) (*reply, *apiError) {
+// pageFixed answers items in the order given, a page of [WithPageSize] at a
+// time, keyed by their place in the list, so it serves only lists that do not
+// change while the server runs, such as those an option sets.
+func pageFixed[T any](s *Server, c *call, items []T, render func(T) any) (*reply, *apiError) {
 	type indexed struct {
 		pos  string
 		item T

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v8"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 
 	"github.com/parallelworks/squall/azure/arm"
@@ -133,6 +134,77 @@ func TestFileSharesPage(t *testing.T) {
 	names, pages := c.sharePages(t, &armstorage.FileSharesClientListOptions{Maxpagesize: new("2")})
 	if !slices.Equal(names, want) || pages != 3 {
 		t.Fatalf("shares two a page = %v in %d pages, want %v", names, pages, want)
+	}
+}
+
+func TestScaleSetVMsPageAcrossChanges(t *testing.T) {
+	c := setup(t, arm.WithPageSize(2))
+	c.createGroup(t, group, nil)
+	c.createScaleSet(t, "set", 5)
+	pager := c.setVMs.NewListPager(group, "set", nil)
+	first, err := pager.NextPage(t.Context())
+	if err != nil || !slices.Equal(instanceIDs(first.Value), []string{"0", "1"}) || !pager.More() {
+		t.Fatalf("first page = %v, %v", instanceIDs(first.Value), err)
+	}
+	dp, err := c.sets.BeginDeleteInstances(t.Context(), group, "set", armcompute.VirtualMachineScaleSetVMInstanceRequiredIDs{InstanceIDs: []*string{new("0")}}, nil)
+	if _, err = wait(t, dp, err); err != nil {
+		t.Fatal(err)
+	}
+	up, err := c.sets.BeginUpdate(t.Context(), group, "set", armcompute.VirtualMachineScaleSetUpdate{SKU: &armcompute.SKU{Capacity: new(int64(5))}}, nil)
+	if _, err = wait(t, up, err); err != nil {
+		t.Fatal(err)
+	}
+	var rest []string
+	for pager.More() {
+		page, err := pager.NextPage(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rest = append(rest, instanceIDs(page.Value)...)
+	}
+	if want := []string{"2", "3", "4", "5"}; !slices.Equal(rest, want) {
+		t.Fatalf("pages after deleting 0 and adding 5 = %v, want %v", rest, want)
+	}
+}
+
+func TestBlobContainersPageAcrossChanges(t *testing.T) {
+	c := setup(t)
+	c.createGroup(t, group, nil)
+	c.createAccount(t, group, "files1")
+	create := func(name string) {
+		t.Helper()
+		if _, err := c.containers.Create(t.Context(), group, "files1", name, armstorage.BlobContainer{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 5 {
+		create(fmt.Sprintf("box%d", i))
+	}
+	pager := c.containers.NewListPager(group, "files1", &armstorage.BlobContainersClientListOptions{Maxpagesize: new("2")})
+	var names []string
+	first, err := pager.NextPage(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range first.Value {
+		names = append(names, *it.Name)
+	}
+	if _, err := c.containers.Delete(t.Context(), group, "files1", "box1", nil); err != nil {
+		t.Fatal(err)
+	}
+	create("box15")
+	create("aaa")
+	for pager.More() {
+		page, err := pager.NextPage(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range page.Value {
+			names = append(names, *it.Name)
+		}
+	}
+	if want := []string{"box0", "box1", "box15", "box2", "box3", "box4"}; !slices.Equal(names, want) {
+		t.Fatalf("containers across a delete and creates = %v, want %v", names, want)
 	}
 }
 

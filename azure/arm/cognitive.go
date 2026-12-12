@@ -420,7 +420,7 @@ func (s *Server) listModelCapacities(c *call) (*reply, *apiError) {
 	slices.SortFunc(items, func(a, b ModelCapacity) int {
 		return cmp.Or(cmp.Compare(a.Location, b.Location), cmp.Compare(a.SKU, b.SKU), cmp.Compare(a.Version, b.Version))
 	})
-	return pageInOrder(s, c, items, func(mc ModelCapacity) any {
+	return pageFixed(s, c, items, func(mc ModelCapacity) any {
 		model := mc.Format + "." + mc.Name + "." + mc.Version
 		return map[string]any{
 			"id":       "/subscriptions/" + c.val("sub") + cognitive + "/locations/" + mc.Location + "/models/" + model + "/skuCapacities/" + mc.SKU,

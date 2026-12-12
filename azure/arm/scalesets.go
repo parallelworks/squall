@@ -801,7 +801,8 @@ func (s *Server) listInstances(c *call) (*reply, *apiError) {
 	for _, inst := range res.scale.instances {
 		observe(inst.pending)
 	}
-	return pageInOrder(s, c, res.scale.sorted(), func(inst *instance) any { return s.renderInstance(res, inst, expand) })
+	return page(c, res.scale.sorted(), func(inst *instance) string { return fmt.Sprintf("%020d", inst.index) }, s.pageSize, opaqueTokens,
+		func(inst *instance) any { return s.renderInstance(res, inst, expand) })
 }
 
 // readInstance returns the scale set and VM the call names, counting the read. The caller holds s.mu.
