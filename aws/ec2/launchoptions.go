@@ -10,11 +10,13 @@ const (
 	hostnameResourceName = "resource-name"
 
 	interfaceTypeDefault = "interface"
+	interfaceTypeEFA     = "efa"
+	interfaceTypeEFAOnly = "efa-only"
 
 	maxHopLimit = 64
 )
 
-var interfaceTypes = []string{interfaceTypeDefault, "efa"}
+var interfaceTypes = []string{interfaceTypeDefault, interfaceTypeEFA}
 
 // MetadataOptions are an instance's instance metadata service settings.
 type MetadataOptions struct {

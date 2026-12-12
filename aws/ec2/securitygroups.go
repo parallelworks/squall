@@ -376,12 +376,16 @@ func (s *Server) createSecurityGroup(c *call) (response, *apiError) {
 	if err := c.p.done(); err != nil {
 		return nil, err
 	}
-	if vpcID == "" {
-		return nil, noDefaultVPC()
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rs := s.lookupRegion(c.region)
+	if vpcID == "" {
+		d := rs.defaultVPC()
+		if d == nil {
+			return nil, noDefaultVPC()
+		}
+		vpcID = d.VPCID
+	}
 	v, err := rs.vpc(vpcID)
 	if err != nil {
 		return nil, err
@@ -420,22 +424,31 @@ func (s *Server) describeSecurityGroups(c *call) (response, *apiError) {
 	return &describeSecurityGroupsResponse{SecurityGroups: groups, NextToken: next}, nil
 }
 
-// groupsNamed returns the IDs of the groups with names, in any VPC. The
-// caller holds s.mu.
+// groupsNamed returns the IDs of the groups with names: in the default VPC,
+// as EC2 looks them up, or in any VPC in a region without one. The caller
+// holds s.mu.
 func (rs *regionState) groupsNamed(names []string) ([]string, *apiError) {
+	d := rs.defaultVPC()
 	var ids []string
 	for _, name := range names {
 		found := false
 		for id, g := range rs.securityGroups {
-			if g.GroupName == name {
+			if g.GroupName == name && (d == nil || g.VPCID == d.VPCID) {
 				ids, found = append(ids, id), true
 			}
 		}
 		if !found {
+			if d != nil {
+				return nil, groupNotInDefaultVPC(name, d.VPCID)
+			}
 			return nil, securityGroupNotFound(name)
 		}
 	}
 	return ids, nil
+}
+
+func groupNotInDefaultVPC(name, vpcID string) *apiError {
+	return clientError("InvalidGroup.NotFound", "The security group '%s' does not exist in default VPC '%s'", name, vpcID)
 }
 
 type securityGroupRulesResponse struct {
@@ -456,13 +469,49 @@ func (s *Server) describeSecurityGroupRules(c *call) (response, *apiError) {
 	return &securityGroupRulesResponse{Rules: rules, Next: next}, nil
 }
 
-// groupID reads the GroupId a rule or delete call acts on. EC2 takes a
-// GroupName instead only in a default VPC, which the server has none of.
-func groupID(p *params, byName bool) (string, *apiError) {
-	if byName && p.get("GroupName") != "" {
-		return "", noDefaultVPC()
+// groupRef is the group a rule or delete call acts on: its ID, or a name
+// EC2 looks up in the default VPC.
+type groupRef struct{ id, name string }
+
+// readGroupRef reads the GroupId a rule or delete call acts on, or the
+// GroupName that stands in for it where byName says EC2 takes one.
+func readGroupRef(p *params, byName bool) (groupRef, *apiError) {
+	if byName {
+		if name := p.get("GroupName"); name != "" {
+			return groupRef{id: p.get("GroupId"), name: name}, nil
+		}
 	}
-	return p.required("GroupId")
+	id, err := p.required("GroupId")
+	return groupRef{id: id}, err
+}
+
+// groupTarget names the group a call that may name it by GroupName acts on.
+func groupTarget(c *call) string {
+	if id := c.p.values.Get("GroupId"); id != "" {
+		return c.region + "/" + id
+	}
+	return c.region + "/" + c.p.values.Get("GroupName")
+}
+
+// group returns the group ref names. A name is looked up only in the default
+// VPC, and EC2 takes either a name or an ID, not both. The caller holds s.mu.
+func (rs *regionState) group(ref groupRef) (*SecurityGroup, *apiError) {
+	if ref.name == "" {
+		return rs.securityGroup(ref.id)
+	}
+	d := rs.defaultVPC()
+	if d == nil {
+		return nil, noDefaultVPC()
+	}
+	if ref.id != "" {
+		return nil, clientError("InvalidParameterCombination", "Specify either the ID or the name of the security group, not both.")
+	}
+	for _, g := range rs.securityGroups {
+		if g.VPCID == d.VPCID && g.GroupName == ref.name {
+			return g, nil
+		}
+	}
+	return nil, groupNotInDefaultVPC(ref.name, d.VPCID)
 }
 
 // readPermissions reads IpPermissions.N as the rules they make, one for each
@@ -599,7 +648,7 @@ func (s *Server) authorizeIngress(c *call) (response, *apiError) { return s.auth
 func (s *Server) authorizeEgress(c *call) (response, *apiError) { return s.authorize(c, true) }
 
 func (s *Server) authorize(c *call, egress bool) (response, *apiError) {
-	id, err := groupID(c.p, !egress)
+	ref, err := readGroupRef(c.p, !egress)
 	if err != nil {
 		return nil, err
 	}
@@ -613,7 +662,7 @@ func (s *Server) authorize(c *call, egress bool) (response, *apiError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rs := s.lookupRegion(c.region)
-	g, err := rs.securityGroup(id)
+	g, err := rs.group(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -645,7 +694,7 @@ func (s *Server) revokeIngress(c *call) (response, *apiError) { return s.revoke(
 func (s *Server) revokeEgress(c *call) (response, *apiError) { return s.revoke(c, true) }
 
 func (s *Server) revoke(c *call, egress bool) (response, *apiError) {
-	id, err := groupID(c.p, !egress)
+	ref, err := readGroupRef(c.p, !egress)
 	if err != nil {
 		return nil, err
 	}
@@ -664,7 +713,7 @@ func (s *Server) revoke(c *call, egress bool) (response, *apiError) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	g, err := s.lookupRegion(c.region).securityGroup(id)
+	g, err := s.lookupRegion(c.region).group(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -708,7 +757,7 @@ type deleteSecurityGroupResponse struct {
 }
 
 func (s *Server) deleteSecurityGroup(c *call) (response, *apiError) {
-	id, err := groupID(c.p, true)
+	ref, err := readGroupRef(c.p, true)
 	if err != nil {
 		return nil, err
 	}
@@ -718,10 +767,11 @@ func (s *Server) deleteSecurityGroup(c *call) (response, *apiError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rs := s.lookupRegion(c.region)
-	g, err := rs.securityGroup(id)
+	g, err := rs.group(ref)
 	if err != nil {
 		return nil, err
 	}
+	id := g.GroupID
 	if g.isDefault() {
 		return nil, clientError("CannotDelete", "the specified group: \"%s\" name: \"%s\" cannot be deleted by a user", id, g.GroupName)
 	}

@@ -235,10 +235,39 @@ func validateTags(tags map[string]string) *apiError {
 		switch {
 		case k == "" || utf8.RuneCountInString(k) > maxTagKeyLength:
 			return invalidValue("Tag key '%s' must be between 1 and %d characters.", k, maxTagKeyLength)
-		case strings.HasPrefix(strings.ToLower(k), "aws:"):
-			return invalidValue("Tag keys starting with 'aws:' are reserved for internal use.")
+		case reserved(k):
+			return reservedTagKey()
 		case utf8.RuneCountInString(v) > maxTagValueLength:
 			return invalidValue("Tag value for key '%s' must be at most %d characters.", k, maxTagValueLength)
+		}
+	}
+	return nil
+}
+
+func reservedTagKey() *apiError {
+	return invalidValue("Tag keys starting with 'aws:' are reserved for internal use.")
+}
+
+// reserved reports whether key is one EC2 keeps for AWS services, which
+// callers can neither set nor remove.
+func reserved(key string) bool { return strings.HasPrefix(strings.ToLower(key), "aws:") }
+
+// userTags returns tags without the reserved ones, which do not count toward
+// a resource's tag limit.
+func userTags(tags map[string]string) map[string]string {
+	out := maps.Clone(tags)
+	maps.DeleteFunc(out, func(k, _ string) bool { return reserved(k) })
+	return out
+}
+
+// validateSeededTags checks tags a test seeds, which may hold reserved keys.
+func validateSeededTags(tags map[string]string) *apiError {
+	if err := validateTags(userTags(tags)); err != nil {
+		return err
+	}
+	for k, v := range tags {
+		if utf8.RuneCountInString(k) > maxTagKeyLength || utf8.RuneCountInString(v) > maxTagValueLength {
+			return invalidValue("Tag key '%s' or its value is too long.", k)
 		}
 	}
 	return nil
