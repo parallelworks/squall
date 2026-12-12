@@ -28,8 +28,21 @@ func TestPolicyRefusesASimulationWithoutItsAction(t *testing.T) {
 		!slices.Equal(denials[0].Missing, []string{"iam:SimulatePrincipalPolicy"}) {
 		t.Fatalf("Denials() = %+v", denials)
 	}
-	if used := policy.Used(); len(used) != 0 {
-		t.Errorf("Used() = %v; a simulation is not a use of the actions it evaluates", used)
+}
+
+func TestSimulatingIsNotAUseOfTheGrants(t *testing.T) {
+	const principal = "arn:aws:iam::123456789012:user/ci"
+	policy := access.Allow("iam:SimulatePrincipalPolicy", "ec2:*")
+	c := newClient(t, iam.New(iam.WithPolicy(policy), iam.WithPrincipal(principal, policy)))
+	got, _, err := denied(t, c, principal, []string{"ec2:RunInstances", "s3:GetObject"}, 0)
+	if err != nil || !slices.Equal(got, []string{"s3:GetObject"}) {
+		t.Fatalf("simulate = denied %v, %v", got, err)
+	}
+	if used := policy.Used(); !slices.Equal(used, []string{"iam:SimulatePrincipalPolicy"}) {
+		t.Errorf("Used() = %v, want only the call itself; a simulation is not a use of the actions it evaluates", used)
+	}
+	if unused := policy.Unused(); !slices.Equal(unused, []string{"ec2:*"}) {
+		t.Errorf("Unused() = %v", unused)
 	}
 }
 

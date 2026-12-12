@@ -26,12 +26,12 @@ const (
 	readOnly    = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 )
 
-// ensureRole makes a role owned by owner, or adopts the one an earlier
-// attempt made, as code that must not leak roles does: the description
-// carries the owner, so a role of the name another owner holds is refused.
-func ensureRole(ctx context.Context, c *awsiam.Client, name, owner string) (string, error) {
+// createOrAdopt creates the role name for job, or adopts the one an earlier
+// attempt for the same job created, so a retry neither leaks a role nor
+// takes over another job's. The role's description names its job.
+func createOrAdopt(ctx context.Context, c *awsiam.Client, name, job string) (string, error) {
 	out, err := c.CreateRole(ctx, &awsiam.CreateRoleInput{
-		RoleName: new(name), AssumeRolePolicyDocument: new(trustPolicy), Description: new(ownerPrefix + owner),
+		RoleName: new(name), AssumeRolePolicyDocument: new(trustPolicy), Description: new(ownerPrefix + job),
 	})
 	var arn string
 	switch _, exists := errors.AsType[*types.EntityAlreadyExistsException](err); {
@@ -42,7 +42,7 @@ func ensureRole(ctx context.Context, c *awsiam.Client, name, owner string) (stri
 		if err != nil {
 			return "", err
 		}
-		if held, _ := strings.CutPrefix(aws.ToString(got.Role.Description), ownerPrefix); held != owner {
+		if held, _ := strings.CutPrefix(aws.ToString(got.Role.Description), ownerPrefix); held != job {
 			return "", fmt.Errorf("role %s belongs to %q", name, held)
 		}
 		arn = aws.ToString(got.Role.Arn)
@@ -53,30 +53,30 @@ func ensureRole(ctx context.Context, c *awsiam.Client, name, owner string) (stri
 	return arn, err
 }
 
-func TestALostCreateIsAdoptedByItsOwner(t *testing.T) {
+func TestALostCreateIsAdoptedOnRetry(t *testing.T) {
 	faults := fault.New().Add(
-		fault.Rule{Method: "iam.CreateRole", Resource: "ws-role", Nth: 1, Fault: fault.LoseResponse()},
+		fault.Rule{Method: "iam.CreateRole", Resource: "Builder", Nth: 1, Fault: fault.LoseResponse()},
 		fault.Rule{Method: "iam.AttachRolePolicy", Nth: 1, Fault: fault.FailAfter(http.StatusInternalServerError)},
 	)
 	s := iam.New(iam.WithFaults(faults))
 	c := newClient(t, s)
-	if _, err := ensureRole(t.Context(), c, "ws-role", "rec-1"); err == nil {
+	if _, err := createOrAdopt(t.Context(), c, "Builder", "job-1"); err == nil {
 		t.Fatal("a lost create succeeded")
 	}
-	if _, ok := s.LookupRole("ws-role"); !ok {
+	if _, ok := s.LookupRole("Builder"); !ok {
 		t.Fatal("a lost create did not take effect")
 	}
-	if _, err := ensureRole(t.Context(), c, "ws-role", "rec-1"); sdkerr.AWSCode(err) != "ServiceFailure" || sdkerr.AWSStatus(err) != http.StatusInternalServerError {
+	if _, err := createOrAdopt(t.Context(), c, "Builder", "job-1"); sdkerr.AWSCode(err) != "ServiceFailure" || sdkerr.AWSStatus(err) != http.StatusInternalServerError {
 		t.Fatalf("an attach that fails after taking effect = %v", err)
 	}
-	arn, err := ensureRole(t.Context(), c, "ws-role", "rec-1")
-	if r, _ := s.LookupRole("ws-role"); err != nil || arn != r.ARN || !slices.Equal(r.AttachedPolicies, []string{readOnly}) {
-		t.Fatalf("ensure again = %s, %v; role %+v", arn, err, r)
+	arn, err := createOrAdopt(t.Context(), c, "Builder", "job-1")
+	if r, _ := s.LookupRole("Builder"); err != nil || arn != r.ARN || !slices.Equal(r.AttachedPolicies, []string{readOnly}) {
+		t.Fatalf("retry = %s, %v; role %+v", arn, err, r)
 	}
-	if _, err := ensureRole(t.Context(), c, "WS-ROLE", "rec-2"); err == nil || !strings.Contains(err.Error(), `belongs to "rec-1"`) {
-		t.Fatalf("another owner's ensure = %v", err)
+	if _, err := createOrAdopt(t.Context(), c, "BUILDER", "job-2"); err == nil || !strings.Contains(err.Error(), `belongs to "job-1"`) {
+		t.Fatalf("another job's create = %v", err)
 	}
-	if got := faults.Injected(); len(got) != 2 || got[0].Call.Resource != "ws-role" {
+	if got := faults.Injected(); len(got) != 2 || got[0].Call.Resource != "Builder" {
 		t.Fatalf("injected = %v", got)
 	}
 }

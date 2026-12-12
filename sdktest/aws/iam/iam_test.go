@@ -87,15 +87,15 @@ func TestRoleLifecycle(t *testing.T) {
 	s := iam.New(iam.WithAccount("111122223333"), iam.WithClock(func() time.Time { return created }))
 	c := newClient(t, s)
 	out, err := c.CreateRole(t.Context(), &awsiam.CreateRoleInput{
-		RoleName: new("ml-alice-ws"), AssumeRolePolicyDocument: new(trustPolicy), Path: new("/workspaces/"),
-		Description: new("owner:rec-1"), MaxSessionDuration: new(int32(7200)),
-		Tags: []types.Tag{{Key: new("owner"), Value: new("alice")}, {Key: new("env"), Value: new("ci")}},
+		RoleName: new("builder"), AssumeRolePolicyDocument: new(trustPolicy), Path: new("/ci/"),
+		Description: new("Builds release artifacts"), MaxSessionDuration: new(int32(7200)),
+		Tags: []types.Tag{{Key: new("team"), Value: new("platform")}, {Key: new("env"), Value: new("ci")}},
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	r := out.Role
-	if aws.ToString(r.Arn) != "arn:aws:iam::111122223333:role/workspaces/ml-alice-ws" || aws.ToString(r.Path) != "/workspaces/" ||
+	if aws.ToString(r.Arn) != "arn:aws:iam::111122223333:role/ci/builder" || aws.ToString(r.Path) != "/ci/" ||
 		len(aws.ToString(r.RoleId)) != 21 || aws.ToString(r.RoleId)[:4] != "AROA" || !aws.ToTime(r.CreateDate).Equal(created) ||
 		aws.ToInt32(r.MaxSessionDuration) != 7200 || len(r.Tags) != 2 || aws.ToString(r.Tags[0].Key) != "env" {
 		t.Fatalf("created role = %+v", r)
@@ -104,47 +104,47 @@ func TestRoleLifecycle(t *testing.T) {
 		t.Fatalf("trust policy = %q, %v; IAM returns it URL-encoded", aws.ToString(r.AssumeRolePolicyDocument), err)
 	}
 
-	_, err = c.CreateRole(t.Context(), &awsiam.CreateRoleInput{RoleName: new("ML-ALICE-ws"), AssumeRolePolicyDocument: new(trustPolicy)})
+	_, err = c.CreateRole(t.Context(), &awsiam.CreateRoleInput{RoleName: new("BUILDER"), AssumeRolePolicyDocument: new(trustPolicy)})
 	if _, ok := errors.AsType[*types.EntityAlreadyExistsException](err); !ok || sdkerr.AWSStatus(err) != http.StatusConflict {
 		t.Fatalf("creating it again in another case = %v, want EntityAlreadyExists", err)
 	}
-	got, err := c.GetRole(t.Context(), &awsiam.GetRoleInput{RoleName: new("ML-alice-WS")})
-	if err != nil || aws.ToString(got.Role.RoleName) != "ml-alice-ws" || aws.ToString(got.Role.Description) != "owner:rec-1" ||
+	got, err := c.GetRole(t.Context(), &awsiam.GetRoleInput{RoleName: new("Builder")})
+	if err != nil || aws.ToString(got.Role.RoleName) != "builder" || aws.ToString(got.Role.Description) != "Builds release artifacts" ||
 		got.Role.RoleLastUsed == nil || aws.ToString(got.Role.RoleId) != aws.ToString(r.RoleId) {
 		t.Fatalf("get = %+v, %v", got, err)
 	}
 
 	const policy = "arn:aws:iam::aws:policy/PowerUserAccess"
-	if err := attach(t, c, "ml-alice-ws", policy); err != nil {
+	if err := attach(t, c, "builder", policy); err != nil {
 		t.Fatalf("attach: %v", err)
 	}
-	_, err = c.DeleteRole(t.Context(), &awsiam.DeleteRoleInput{RoleName: new("ml-alice-ws")})
+	_, err = c.DeleteRole(t.Context(), &awsiam.DeleteRoleInput{RoleName: new("builder")})
 	if e, ok := errors.AsType[*types.DeleteConflictException](err); !ok || aws.ToString(e.Message) != "Cannot delete entity, must detach all policies first." {
 		t.Fatalf("delete with a policy attached = %v, want DeleteConflict", err)
 	}
-	if _, err := c.DetachRolePolicy(t.Context(), &awsiam.DetachRolePolicyInput{RoleName: new("ml-alice-ws"), PolicyArn: new(policy)}); err != nil {
+	if _, err := c.DetachRolePolicy(t.Context(), &awsiam.DetachRolePolicyInput{RoleName: new("builder"), PolicyArn: new(policy)}); err != nil {
 		t.Fatalf("detach: %v", err)
 	}
-	if _, err := c.DeleteRole(t.Context(), &awsiam.DeleteRoleInput{RoleName: new("ml-alice-ws")}); err != nil {
+	if _, err := c.DeleteRole(t.Context(), &awsiam.DeleteRoleInput{RoleName: new("builder")}); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	for _, call := range []func() error{
 		func() error {
-			_, err := c.GetRole(t.Context(), &awsiam.GetRoleInput{RoleName: new("ml-alice-ws")})
+			_, err := c.GetRole(t.Context(), &awsiam.GetRoleInput{RoleName: new("builder")})
 			return err
 		},
 		func() error {
-			_, err := c.DeleteRole(t.Context(), &awsiam.DeleteRoleInput{RoleName: new("ml-alice-ws")})
+			_, err := c.DeleteRole(t.Context(), &awsiam.DeleteRoleInput{RoleName: new("builder")})
 			return err
 		},
-		func() error { return attach(t, c, "ml-alice-ws", policy) },
+		func() error { return attach(t, c, "builder", policy) },
 		func() error {
-			_, err := c.ListAttachedRolePolicies(t.Context(), &awsiam.ListAttachedRolePoliciesInput{RoleName: new("ml-alice-ws")})
+			_, err := c.ListAttachedRolePolicies(t.Context(), &awsiam.ListAttachedRolePoliciesInput{RoleName: new("builder")})
 			return err
 		},
 	} {
 		err := call()
-		if e, ok := errors.AsType[*types.NoSuchEntityException](err); !ok || aws.ToString(e.Message) != "The role with name ml-alice-ws cannot be found." ||
+		if e, ok := errors.AsType[*types.NoSuchEntityException](err); !ok || aws.ToString(e.Message) != "The role with name builder cannot be found." ||
 			sdkerr.AWSStatus(err) != http.StatusNotFound {
 			t.Fatalf("a call on the deleted role = %v, want NoSuchEntity", err)
 		}
@@ -155,7 +155,7 @@ func TestRoleLifecycle(t *testing.T) {
 }
 
 func TestAttachedPoliciesPageAndFilter(t *testing.T) {
-	s := iam.New(iam.WithPoliciesPerRole(8))
+	s := iam.New(iam.WithAttachedPolicyLimit(8))
 	c := newClient(t, s)
 	createRole(t, c, "worker")
 	policies := []string{
@@ -246,36 +246,40 @@ func TestCreateRoleChecksItsInput(t *testing.T) {
 }
 
 func TestEndpointFromTheEnvironment(t *testing.T) {
-	s := iam.New()
-	dir := t.TempDir()
-	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
-	t.Setenv("AWS_ACCESS_KEY_ID", "AKID")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
-	t.Setenv("AWS_REGION", "eu-central-1")
-	for _, unset := range []string{
-		"AWS_ENDPOINT_URL", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "AWS_PROFILE", "AWS_DEFAULT_PROFILE",
-		"AWS_USE_FIPS_ENDPOINT", "AWS_USE_DUALSTACK_ENDPOINT", "AWS_CA_BUNDLE", "AWS_SESSION_TOKEN",
-	} {
-		t.Setenv(unset, "")
-	}
-	t.Setenv("AWS_ENDPOINT_URL_IAM", serve(t, s))
-	cfg, err := config.LoadDefaultConfig(t.Context(), config.WithHTTPClient(sdkhttp.CopyBodies(awshttp.NewBuildableClient())))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := awsiam.NewFromConfig(cfg).CreateRole(t.Context(), &awsiam.CreateRoleInput{RoleName: new("from-env"), AssumeRolePolicyDocument: new(trustPolicy)}); err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	if _, ok := s.LookupRole("from-env"); !ok {
-		t.Fatal("the role is not on the server AWS_ENDPOINT_URL_IAM names")
+	for _, variable := range []string{"AWS_ENDPOINT_URL_IAM", "AWS_ENDPOINT_URL"} {
+		t.Run(variable, func(t *testing.T) {
+			s := iam.New()
+			dir := t.TempDir()
+			t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+			t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
+			t.Setenv("AWS_ACCESS_KEY_ID", "AKID")
+			t.Setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+			t.Setenv("AWS_REGION", "eu-central-1")
+			for _, unset := range []string{
+				"AWS_ENDPOINT_URL_IAM", "AWS_ENDPOINT_URL", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "AWS_PROFILE",
+				"AWS_DEFAULT_PROFILE", "AWS_USE_FIPS_ENDPOINT", "AWS_USE_DUALSTACK_ENDPOINT", "AWS_CA_BUNDLE", "AWS_SESSION_TOKEN",
+			} {
+				t.Setenv(unset, "")
+			}
+			t.Setenv(variable, serve(t, s))
+			cfg, err := config.LoadDefaultConfig(t.Context(), config.WithHTTPClient(sdkhttp.CopyBodies(awshttp.NewBuildableClient())))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := awsiam.NewFromConfig(cfg).CreateRole(t.Context(), &awsiam.CreateRoleInput{RoleName: new("from-env"), AssumeRolePolicyDocument: new(trustPolicy)}); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			if _, ok := s.LookupRole("from-env"); !ok {
+				t.Fatalf("the role is not on the server %s names", variable)
+			}
+		})
 	}
 }
 
 func TestPutRoleSeedsARoleTheAPISees(t *testing.T) {
 	s := iam.New()
 	seeded, err := s.PutRole(iam.Role{
-		Name: "Existing", AssumeRolePolicyDocument: trustPolicy, Description: "owner:rec-2",
+		Name: "Existing", AssumeRolePolicyDocument: trustPolicy, Description: "Runs nightly checks",
 		AttachedPolicies: []string{"arn:aws:iam::aws:policy/PowerUserAccess"},
 	})
 	if err != nil {
@@ -283,7 +287,7 @@ func TestPutRoleSeedsARoleTheAPISees(t *testing.T) {
 	}
 	c := newClient(t, s)
 	got, err := c.GetRole(t.Context(), &awsiam.GetRoleInput{RoleName: new("Existing")})
-	if err != nil || aws.ToString(got.Role.Arn) != seeded.ARN || aws.ToString(got.Role.Description) != "owner:rec-2" {
+	if err != nil || aws.ToString(got.Role.Arn) != seeded.ARN || aws.ToString(got.Role.Description) != "Runs nightly checks" {
 		t.Fatalf("get = %+v, %v", got, err)
 	}
 	if arns, _ := attached(t, c, &awsiam.ListAttachedRolePoliciesInput{RoleName: new("Existing")}, 0); !slices.Equal(arns, seeded.AttachedPolicies) {
