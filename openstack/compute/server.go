@@ -100,9 +100,13 @@
 // os_compute_api:servers:start and os_compute_api:servers:stop. Flavors need
 // none, as in Nova.
 //
-// A lost response aborts the handler with [http.ErrAbortHandler] after
-// sending the response header, so the [http.Server] serving it closes the
-// connection. Calling ServeHTTP directly propagates that panic.
+// A lost response breaks the connection before the response header is
+// complete, whatever the method, so the client gets an error rather than an
+// answer even if it ignores the body. Over HTTP/2 it resets the stream. Given
+// a ResponseWriter with no connection to break, such as the
+// [net/http/httptest.ResponseRecorder] an in-process transport uses,
+// ServeHTTP panics with [http.ErrAbortHandler] after the call took effect;
+// the transport should recover it and return a transport error.
 package compute
 
 import (

@@ -35,8 +35,9 @@ const (
 	ModePass Mode = iota
 	// ModeReject fails the call before it takes effect.
 	ModeReject
-	// ModeLoseResponse applies the call, then closes the connection before the
-	// response is complete, whether the call succeeded or not.
+	// ModeLoseResponse applies the call, whether it succeeded or not, then
+	// breaks the connection before the response header is complete, so the
+	// caller gets an error rather than an answer, even one with no body.
 	ModeLoseResponse
 	// ModeFailAfter applies the call, then answers with an error.
 	ModeFailAfter
@@ -121,8 +122,10 @@ func Unavailable() Fault { return Reject(http.StatusServiceUnavailable, "backend
 // RateLimited rejects the call as over quota.
 func RateLimited() Fault { return Reject(http.StatusTooManyRequests, "rateLimitExceeded") }
 
-// LoseResponse applies the call and drops its response, as a timeout or a
-// broken connection after the server committed would.
+// LoseResponse applies the call and breaks the connection before the caller
+// hears back, as a timeout or a connection lost after the server applied the
+// call would. Over HTTP/1.1 the caller reads an unexpected EOF, and over
+// HTTP/2 a reset stream.
 func LoseResponse() Fault { return Fault{Mode: ModeLoseResponse} }
 
 // FailAfter applies the call and answers with status anyway.
