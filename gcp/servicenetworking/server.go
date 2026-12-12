@@ -52,7 +52,8 @@
 // path below /v1/, such as
 // "services/servicenetworking.googleapis.com/connections".
 // [fault.FailOperation] ends a create, patch or deleteConnection's operation
-// in an error without the change taking effect.
+// in an error without the change taking effect, with the google.rpc.Code
+// [fault.Fault.WithRPCCode] chooses or the one its status maps to.
 //
 // [WithPolicy] grants the caller a set of IAM permissions and refuses a call
 // that needs one it lacks with 403 PERMISSION_DENIED, before any fault:

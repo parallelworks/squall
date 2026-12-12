@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/squall/fault"
+	"github.com/parallelworks/squall/internal/rpccode"
 )
 
 // apiError is an error in the shape the BigQuery API answers with.
@@ -15,8 +16,8 @@ type apiError struct {
 	Status  int
 	Reason  string
 	Message string
-	// rpc, when set, is the google.rpc.Code name the error carries in place of the one its status maps to.
-	rpc string
+	// code, when set, is the google.rpc.Code the error carries in place of the one its status maps to.
+	code fault.RPCCode
 }
 
 func (e *apiError) Error() string { return fmt.Sprintf("%d %s: %s", e.Status, e.Reason, e.Message) }
@@ -34,11 +35,11 @@ func duplicate(project, dataset string) *apiError {
 }
 
 func inUse(project, dataset string) *apiError {
-	return &apiError{Status: http.StatusBadRequest, Reason: "resourceInUse", Message: "Dataset " + project + ":" + dataset + " is still in use", rpc: "FAILED_PRECONDITION"}
+	return &apiError{Status: http.StatusBadRequest, Reason: "resourceInUse", Message: "Dataset " + project + ":" + dataset + " is still in use", code: fault.CodeFailedPrecondition}
 }
 
 func preconditionFailed() *apiError {
-	return &apiError{Status: http.StatusPreconditionFailed, Reason: "conditionNotMet", Message: "Precondition check failed.", rpc: "FAILED_PRECONDITION"}
+	return &apiError{Status: http.StatusPreconditionFailed, Reason: "conditionNotMet", Message: "Precondition check failed.", code: fault.CodeFailedPrecondition}
 }
 
 func unimplemented(r *http.Request) *apiError {
@@ -66,33 +67,7 @@ func notEnabled(project string) *apiError {
 }
 
 func faultError(f fault.Fault) *apiError {
-	return &apiError{Status: cmp.Or(f.Status, http.StatusServiceUnavailable), Reason: cmp.Or(f.Reason, "backendError"), Message: f.ErrorMessage()}
-}
-
-// rpcNames follow Google's HTTP mapping of google.rpc.Code.
-var rpcNames = map[int]string{
-	http.StatusBadRequest:          "INVALID_ARGUMENT",
-	http.StatusUnauthorized:        "UNAUTHENTICATED",
-	http.StatusForbidden:           "PERMISSION_DENIED",
-	http.StatusNotFound:            "NOT_FOUND",
-	http.StatusConflict:            "ALREADY_EXISTS",
-	http.StatusPreconditionFailed:  "FAILED_PRECONDITION",
-	http.StatusTooManyRequests:     "RESOURCE_EXHAUSTED",
-	499:                            "CANCELLED",
-	http.StatusInternalServerError: "INTERNAL",
-	http.StatusNotImplemented:      "UNIMPLEMENTED",
-	http.StatusServiceUnavailable:  "UNAVAILABLE",
-	http.StatusGatewayTimeout:      "DEADLINE_EXCEEDED",
-}
-
-func rpcName(status int) string {
-	if name, ok := rpcNames[status]; ok {
-		return name
-	}
-	if status >= 500 {
-		return "INTERNAL"
-	}
-	return "UNKNOWN"
+	return &apiError{Status: cmp.Or(f.Status, http.StatusServiceUnavailable), Reason: cmp.Or(f.Reason, "backendError"), Message: f.ErrorMessage(), code: f.RPCCode}
 }
 
 type errorBody struct {
@@ -121,7 +96,7 @@ func writeError(w http.ResponseWriter, e *apiError) {
 		Code:    e.Status,
 		Message: e.Message,
 		Errors:  []errorReason{{Message: e.Message, Domain: domain, Reason: e.Reason}},
-		Status:  cmp.Or(e.rpc, rpcName(e.Status)),
+		Status:  rpccode.Of(e.Status, e.code).String(),
 	}})
 }
 

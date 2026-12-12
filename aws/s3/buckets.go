@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/parallelworks/squall/access"
 )
 
 const (
@@ -73,17 +75,51 @@ func (s *Server) lookup(c *call) (*bucket, *apiError) {
 		}
 		return b, nil
 	}
-	if region, ok := s.foreign[c.bucket]; ok {
-		if region != c.region {
-			return nil, redirect(c.bucket, region)
+	if f, ok := s.foreign[c.bucket]; ok {
+		if f.Region != c.region {
+			return nil, redirect(c.bucket, f.Region)
+		}
+		if f.allows(c) {
+			return f.bucket, nil
 		}
 		denied := accessDenied(c.bucket)
-		if c.r.Method == http.MethodHead {
-			denied.Region = region
+		if c.op == "HeadBucket" {
+			denied.Region = f.Region
 		}
 		return nil, denied
 	}
 	return nil, noSuchBucket(c.bucket)
+}
+
+// foreignReads are the actions another account's bucket policy can grant the account here: those of the calls that read a bucket.
+var foreignReads = []string{
+	"s3:ListBucket", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:GetBucketTagging",
+	"s3:GetBucketVersioning", "s3:GetBucketObjectLockConfiguration", "s3:GetBucketRequestPayment",
+}
+
+// foreignBucket is another account's bucket, which reads as an empty one where its policy grants the account a read.
+type foreignBucket struct {
+	*bucket
+	grants *access.Policy
+}
+
+// allows reports whether the bucket's policy grants every action c needs, all of them reads.
+func (f *foreignBucket) allows(c *call) bool {
+	perms := needs(c.op, c)
+	return len(perms) > 0 && !slices.ContainsFunc(perms, func(perm string) bool {
+		return !f.grants.Grants(perm) || !slices.ContainsFunc(foreignReads, func(read string) bool { return strings.EqualFold(read, perm) })
+	})
+}
+
+// foreignRefusal is how S3 refuses a call the server does not implement on another account's bucket, which no grant covers, or nil for any other bucket.
+func (s *Server) foreignRefusal(c *call) *apiError {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.foreign[c.bucket]; !ok {
+		return nil
+	}
+	_, err := s.lookup(c)
+	return err
 }
 
 // validBucketName reports whether name follows the general purpose bucket naming rules.
@@ -573,19 +609,37 @@ func (s *Server) PutBucket(b Bucket) (Bucket, error) {
 	return stored.clone(), nil
 }
 
-// PutForeignBucket holds name in region for another account, so creating it conflicts and calls on it are denied.
-func (s *Server) PutForeignBucket(name, region string) error {
+// PutForeignBucket holds name in region for another account, so creating it
+// conflicts and calls on it are denied. grants are the actions the bucket's
+// policy grants the account, which may use * as [access.Allow] does; of
+// them, only those of the calls that read a bucket are honored
+// (s3:ListBucket, s3:ListBucketVersions, s3:ListBucketMultipartUploads,
+// s3:GetBucketTagging, s3:GetBucketVersioning,
+// s3:GetBucketObjectLockConfiguration and s3:GetBucketRequestPayment), and a
+// grant that names none of them fails. A call whose actions are all granted
+// reads the bucket as an empty one with no configuration, so with
+// s3:ListBucket HeadBucket answers 200. Putting a name again replaces its
+// region and grants.
+func (s *Server) PutForeignBucket(name, region string, grants ...string) error {
 	if !validBucketName(name) {
 		return invalidBucketName(name)
 	}
 	if region == "" {
 		return errors.New("squall: a bucket needs a region")
 	}
+	for _, g := range grants {
+		if !slices.ContainsFunc(foreignReads, access.Allow(g).Grants) {
+			return fmt.Errorf("squall: %s grants none of the actions that read another account's bucket", g)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.buckets[name]; ok {
 		return fmt.Errorf("squall: the account owns bucket %s", name)
 	}
-	s.foreign[name] = region
+	s.foreign[name] = &foreignBucket{
+		bucket: &bucket{Name: name, Region: region, objects: map[string][]*version{}},
+		grants: access.Allow(grants...),
+	}
 	return nil
 }
