@@ -47,7 +47,7 @@ func Example() {
 	d, _ = client.DescribeDomain(ctx, domain)
 	fmt.Println(aws.ToString(d.DomainId), d.Status)
 
-	_, _ = client.CreateUserProfile(ctx, &awssm.CreateUserProfileInput{DomainId: created.DomainId, UserProfileName: aws.String("default-user")})
+	_, _ = client.CreateUserProfile(ctx, &awssm.CreateUserProfileInput{DomainId: created.DomainId, UserProfileName: aws.String("user-a")})
 	s.Settle()
 	_, err = client.DeleteDomain(ctx, &awssm.DeleteDomainInput{DomainId: created.DomainId})
 	fmt.Println("delete with a profile is refused:", errors.As(err, new(*types.ResourceInUse)))

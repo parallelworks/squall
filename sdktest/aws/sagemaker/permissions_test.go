@@ -17,7 +17,7 @@ import (
 func TestPolicyNeedsAddTagsAndPassRoleForATaggedDomain(t *testing.T) {
 	policy := access.Allow("sagemaker:CreateDomain", "iam:PassRole")
 	c := newClient(t, sagemaker.New(sagemaker.WithPolicy(policy)))
-	_, err := c.CreateDomain(t.Context(), domainInput("tagged", "rec-1"))
+	_, err := c.CreateDomain(t.Context(), domainInput("tagged", "run-1"))
 	if sdkerr.AWSCode(err) != "AccessDeniedException" || sdkerr.AWSStatus(err) != http.StatusBadRequest ||
 		!strings.Contains(err.Error(), "sagemaker:AddTags on resource: arn:aws:sagemaker:us-east-1:123456789012:domain/d-000000000001") {
 		t.Fatalf("CreateDomain = %v, want AccessDeniedException naming sagemaker:AddTags on the domain", err)
@@ -29,7 +29,7 @@ func TestPolicyNeedsAddTagsAndPassRoleForATaggedDomain(t *testing.T) {
 
 	policy = access.Allow("sagemaker:CreateDomain", "sagemaker:AddTags")
 	c = newClient(t, sagemaker.New(sagemaker.WithPolicy(policy)))
-	_, err = c.CreateDomain(t.Context(), domainInput("tagged", "rec-1"))
+	_, err = c.CreateDomain(t.Context(), domainInput("tagged", "run-1"))
 	if sdkerr.AWSCode(err) != "AccessDeniedException" || !strings.Contains(err.Error(), "iam:PassRole on resource: "+role) {
 		t.Fatalf("CreateDomain = %v, want AccessDeniedException naming iam:PassRole on the role", err)
 	}
@@ -43,7 +43,7 @@ func TestPolicyCoversAWorkspaceLifecycle(t *testing.T) {
 	)
 	s := sagemaker.New(sagemaker.WithPolicy(policy))
 	c := newClient(t, s)
-	out, err := c.CreateDomain(t.Context(), domainInput("lifecycle", "rec-1"))
+	out, err := c.CreateDomain(t.Context(), domainInput("lifecycle", "run-1"))
 	if err != nil {
 		t.Fatalf("CreateDomain: %v", err)
 	}
@@ -55,15 +55,15 @@ func TestPolicyCoversAWorkspaceLifecycle(t *testing.T) {
 		t.Fatalf("ListTags: %v", err)
 	}
 	describeDomain(t, c, id)
-	createProfile(t, c, id, "default-user")
-	profile := &awssm.DescribeUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("default-user")}
+	createProfile(t, c, id, user)
+	profile := &awssm.DescribeUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String(user)}
 	if _, err := c.DescribeUserProfile(t.Context(), profile); err != nil {
 		t.Fatalf("DescribeUserProfile: %v", err)
 	}
-	if _, err := c.CreatePresignedDomainUrl(t.Context(), &awssm.CreatePresignedDomainUrlInput{DomainId: aws.String(id), UserProfileName: aws.String("default-user")}); err != nil {
+	if _, err := c.CreatePresignedDomainUrl(t.Context(), &awssm.CreatePresignedDomainUrlInput{DomainId: aws.String(id), UserProfileName: aws.String(user)}); err != nil {
 		t.Fatalf("CreatePresignedDomainUrl: %v", err)
 	}
-	if _, err := c.DeleteUserProfile(t.Context(), &awssm.DeleteUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("default-user")}); err != nil {
+	if _, err := c.DeleteUserProfile(t.Context(), &awssm.DeleteUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String(user)}); err != nil {
 		t.Fatalf("DeleteUserProfile: %v", err)
 	}
 	if _, err := c.ListUserProfiles(t.Context(), &awssm.ListUserProfilesInput{DomainIdEquals: aws.String(id)}); err != nil {

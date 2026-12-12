@@ -12,7 +12,7 @@ func BenchmarkDomainLifecycle(b *testing.B) {
 	for b.Loop() {
 		id := domainID(b, s)
 		domain := `{"DomainId": "` + id + `"}`
-		profile := `{"DomainId": "` + id + `", "UserProfileName": "default-user"}`
+		profile := `{"DomainId": "` + id + `", "UserProfileName": "user-a"}`
 		for _, call := range []struct{ op, body string }{
 			{"DescribeDomain", domain},
 			{"CreateUserProfile", profile},

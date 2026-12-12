@@ -62,7 +62,7 @@ func TestRequestsTheServerCannotRead(t *testing.T) {
 		{"an unimplemented operation", "CreateApp", "{}", http.StatusNotFound, "UnknownOperationException", ""},
 		{"malformed JSON", "ListDomains", "{", http.StatusBadRequest, "SerializationException", ""},
 		{"a member of the wrong type", "ListDomains", `{"MaxResults": "ten"}`, http.StatusBadRequest, "SerializationException", ""},
-		{"an unknown member", "ListApps", `{"AppTypeEquals": "Canvas"}`, http.StatusBadRequest, "ValidationException", `does not support the member \"AppTypeEquals\"`},
+		{"an unknown member", "ListApps", `{"AppTypeEquals": "JupyterLab"}`, http.StatusBadRequest, "ValidationException", `does not support the member \"AppTypeEquals\"`},
 		{
 			"missing required members", "CreateDomain", `{}`, http.StatusBadRequest, "ValidationException",
 			"3 validation errors detected: Value null at 'domainName' failed to satisfy constraint: Member must not be null",

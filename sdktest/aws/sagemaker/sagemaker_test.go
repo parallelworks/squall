@@ -22,8 +22,10 @@ import (
 )
 
 const (
-	region = "us-east-1"
-	role   = "arn:aws:iam::123456789012:role/studio-execution"
+	region    = "us-east-1"
+	role      = "arn:aws:iam::123456789012:role/studio-execution"
+	spaceRole = "arn:aws:iam::123456789012:role/space-execution"
+	user      = "user-a"
 )
 
 func serve(t *testing.T, h http.Handler) string {
@@ -45,37 +47,22 @@ func newClient(t *testing.T, s *sagemaker.Server) *awssm.Client {
 	})
 }
 
-// domainInput is a create as code that sets up Studio for one user sends it.
-func domainInput(name, session string) *awssm.CreateDomainInput {
+// domainInput is the least a domain can be created with, tagged with the
+// run that owns it.
+func domainInput(name, owner string) *awssm.CreateDomainInput {
 	return &awssm.CreateDomainInput{
-		DomainName: aws.String(name),
-		AuthMode:   types.AuthModeIam,
-		DefaultUserSettings: &types.UserSettings{
-			ExecutionRole:   aws.String(role),
-			SecurityGroups:  []string{"sg-0a1"},
-			StudioWebPortal: types.StudioWebPortalEnabled,
-			JupyterServerAppSettings: &types.JupyterServerAppSettings{
-				DefaultResourceSpec: &types.ResourceSpec{InstanceType: "system"},
-			},
-			RStudioServerProAppSettings: &types.RStudioServerProAppSettings{
-				AccessStatus: types.RStudioServerProAccessStatusEnabled,
-				UserGroup:    types.RStudioServerProUserGroupAdmin,
-			},
-			RSessionAppSettings: &types.RSessionAppSettings{
-				DefaultResourceSpec: &types.ResourceSpec{InstanceType: "ml.t3.medium"},
-			},
-		},
-		DomainSettings: &types.DomainSettings{SecurityGroupIds: []string{"sg-0a1"}},
-		SubnetIds:      []string{"subnet-0a1", "subnet-0b2"},
-		VpcId:          aws.String("vpc-0a1"),
-		Tags:           []types.Tag{{Key: aws.String("SessionID"), Value: aws.String(session)}},
-		TagPropagation: types.TagPropagationEnabled,
+		DomainName:          aws.String(name),
+		AuthMode:            types.AuthModeIam,
+		DefaultUserSettings: &types.UserSettings{ExecutionRole: aws.String(role)},
+		SubnetIds:           []string{"subnet-0a1"},
+		VpcId:               aws.String("vpc-0a1"),
+		Tags:                []types.Tag{{Key: aws.String("owner"), Value: aws.String(owner)}},
 	}
 }
 
-func createDomain(t *testing.T, c *awssm.Client, name, session string) string {
+func createDomain(t *testing.T, c *awssm.Client, name, owner string) string {
 	t.Helper()
-	out, err := c.CreateDomain(t.Context(), domainInput(name, session))
+	out, err := c.CreateDomain(t.Context(), domainInput(name, owner))
 	if err != nil {
 		t.Fatalf("CreateDomain: %v", err)
 	}
@@ -96,7 +83,7 @@ func createProfile(t *testing.T, c *awssm.Client, domainID, name string) {
 	_, err := c.CreateUserProfile(t.Context(), &awssm.CreateUserProfileInput{
 		DomainId:        aws.String(domainID),
 		UserProfileName: aws.String(name),
-		UserSettings:    &types.UserSettings{ExecutionRole: aws.String(role), StudioWebPortal: types.StudioWebPortalEnabled},
+		UserSettings:    &types.UserSettings{ExecutionRole: aws.String(role)},
 	})
 	if err != nil {
 		t.Fatalf("CreateUserProfile: %v", err)
@@ -106,7 +93,16 @@ func createProfile(t *testing.T, c *awssm.Client, domainID, name string) {
 func TestDomainComesIntoServiceAndDescribesWhatWasSent(t *testing.T) {
 	s := sagemaker.New(sagemaker.WithSettleAfter(1))
 	c := newClient(t, s)
-	out, err := c.CreateDomain(t.Context(), domainInput("alice-ws-net", "rec-1"))
+	in := domainInput("studio-a", "run-1")
+	in.DefaultUserSettings.SecurityGroups = []string{"sg-0a1"}
+	in.DefaultUserSettings.KernelGatewayAppSettings = &types.KernelGatewayAppSettings{
+		DefaultResourceSpec: &types.ResourceSpec{InstanceType: types.AppInstanceTypeMlM5Large},
+	}
+	in.DefaultSpaceSettings = &types.DefaultSpaceSettings{ExecutionRole: aws.String(spaceRole)}
+	in.DomainSettings = &types.DomainSettings{SecurityGroupIds: []string{"sg-0b2"}}
+	in.SubnetIds = []string{"subnet-0a1", "subnet-0b2"}
+	in.AppNetworkAccessType = types.AppNetworkAccessTypeVpcOnly
+	out, err := c.CreateDomain(t.Context(), in)
 	if err != nil {
 		t.Fatalf("CreateDomain: %v", err)
 	}
@@ -126,16 +122,19 @@ func TestDomainComesIntoServiceAndDescribesWhatWasSent(t *testing.T) {
 		t.Errorf("file system %q, security group %q", aws.ToString(d.HomeEfsFileSystemId), aws.ToString(d.SecurityGroupIdForDomainBoundary))
 	}
 	if aws.ToString(d.DefaultUserSettings.ExecutionRole) != role || !slices.Equal(d.DefaultUserSettings.SecurityGroups, []string{"sg-0a1"}) ||
-		d.DefaultUserSettings.RStudioServerProAppSettings.UserGroup != types.RStudioServerProUserGroupAdmin {
+		d.DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType != types.AppInstanceTypeMlM5Large {
 		t.Errorf("DefaultUserSettings = %+v", d.DefaultUserSettings)
 	}
-	if d.AuthMode != types.AuthModeIam || d.AppNetworkAccessType != types.AppNetworkAccessTypePublicInternetOnly ||
-		d.TagPropagation != types.TagPropagationEnabled || aws.ToString(d.VpcId) != "vpc-0a1" || len(d.SubnetIds) != 2 ||
-		!slices.Equal(d.DomainSettings.SecurityGroupIds, []string{"sg-0a1"}) || d.CreationTime == nil {
+	if aws.ToString(d.DefaultSpaceSettings.ExecutionRole) != spaceRole {
+		t.Errorf("DefaultSpaceSettings = %+v", d.DefaultSpaceSettings)
+	}
+	if d.AuthMode != types.AuthModeIam || d.AppNetworkAccessType != types.AppNetworkAccessTypeVpcOnly ||
+		d.TagPropagation != types.TagPropagationDisabled || aws.ToString(d.VpcId) != "vpc-0a1" || len(d.SubnetIds) != 2 ||
+		!slices.Equal(d.DomainSettings.SecurityGroupIds, []string{"sg-0b2"}) || d.CreationTime == nil {
 		t.Errorf("DescribeDomain = %+v", d)
 	}
 	tags, err := c.ListTags(t.Context(), &awssm.ListTagsInput{ResourceArn: out.DomainArn})
-	if err != nil || len(tags.Tags) != 1 || aws.ToString(tags.Tags[0].Key) != "SessionID" || aws.ToString(tags.Tags[0].Value) != "rec-1" {
+	if err != nil || len(tags.Tags) != 1 || aws.ToString(tags.Tags[0].Key) != "owner" || aws.ToString(tags.Tags[0].Value) != "run-1" {
 		t.Fatalf("ListTags = %+v, %v", tags, err)
 	}
 }
@@ -143,7 +142,7 @@ func TestDomainComesIntoServiceAndDescribesWhatWasSent(t *testing.T) {
 func TestSettleHoldsATransitionUntilCalled(t *testing.T) {
 	s := sagemaker.New(sagemaker.WithSettleAfter(-1))
 	c := newClient(t, s)
-	id := createDomain(t, c, "held", "rec-1")
+	id := createDomain(t, c, "held", "run-1")
 	for range 3 {
 		if got := describeDomain(t, c, id).Status; got != types.DomainStatusPending {
 			t.Fatalf("describe = %s, want Pending", got)
@@ -172,8 +171,8 @@ func TestSettleHoldsATransitionUntilCalled(t *testing.T) {
 
 func TestListDomainsPagesAndFindsADomainByItsTag(t *testing.T) {
 	c := newClient(t, sagemaker.New())
-	for i := range 5 {
-		createDomain(t, c, "shared-name", []string{"rec-1", "rec-2", "rec-3", "rec-4", "rec-5"}[i])
+	for _, owner := range []string{"run-1", "run-2", "run-3", "run-4", "run-5"} {
+		createDomain(t, c, "same-name", owner)
 	}
 	var found []string
 	pages := 0
@@ -189,7 +188,7 @@ func TestListDomainsPagesAndFindsADomainByItsTag(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ListTags: %v", err)
 			}
-			if aws.ToString(tags.Tags[0].Value) == "rec-4" {
+			if aws.ToString(tags.Tags[0].Value) == "run-4" {
 				found = append(found, aws.ToString(d.DomainId))
 			}
 		}
@@ -202,16 +201,16 @@ func TestListDomainsPagesAndFindsADomainByItsTag(t *testing.T) {
 func TestUserProfileLifecycle(t *testing.T) {
 	s := sagemaker.New()
 	c := newClient(t, s)
-	id := createDomain(t, c, "profiles", "rec-1")
+	id := createDomain(t, c, "profiles", "run-1")
 	describeDomain(t, c, id)
-	for _, name := range []string{"default-user", "second", "third"} {
+	for _, name := range []string{user, "user-b", "user-c"} {
 		createProfile(t, c, id, name)
 	}
-	_, err := c.CreateUserProfile(t.Context(), &awssm.CreateUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("second")})
+	_, err := c.CreateUserProfile(t.Context(), &awssm.CreateUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("user-b")})
 	if e, ok := errors.AsType[*types.ResourceInUse](err); !ok || !strings.Contains(e.ErrorMessage(), "already exists") {
 		t.Fatalf("CreateUserProfile again = %v, want ResourceInUse", err)
 	}
-	p, err := c.DescribeUserProfile(t.Context(), &awssm.DescribeUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("default-user")})
+	p, err := c.DescribeUserProfile(t.Context(), &awssm.DescribeUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String(user)})
 	if err != nil || p.Status != types.UserProfileStatusInService || aws.ToString(p.UserSettings.ExecutionRole) != role ||
 		aws.ToString(p.HomeEfsFileSystemUid) != "200001" {
 		t.Fatalf("DescribeUserProfile = %+v, %v", p, err)
@@ -231,35 +230,35 @@ func TestUserProfileLifecycle(t *testing.T) {
 		}
 		in.NextToken = out.NextToken
 	}
-	if !slices.Equal(names, []string{"default-user", "second", "third"}) {
+	if !slices.Equal(names, []string{user, "user-b", "user-c"}) {
 		t.Fatalf("ListUserProfiles = %v, want creation order", names)
 	}
 	other, err := c.ListUserProfiles(t.Context(), &awssm.ListUserProfilesInput{DomainIdEquals: aws.String("d-ffffffffffff")})
 	if err != nil || len(other.UserProfiles) != 0 {
 		t.Fatalf("ListUserProfiles of another domain = %+v, %v", other, err)
 	}
-	if _, err := c.DeleteUserProfile(t.Context(), &awssm.DeleteUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("third")}); err != nil {
+	if _, err := c.DeleteUserProfile(t.Context(), &awssm.DeleteUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("user-c")}); err != nil {
 		t.Fatalf("DeleteUserProfile: %v", err)
 	}
-	_, err = c.DescribeUserProfile(t.Context(), &awssm.DescribeUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("third")})
+	_, err = c.DescribeUserProfile(t.Context(), &awssm.DescribeUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("user-c")})
 	if _, ok := errors.AsType[*types.ResourceNotFound](err); !ok {
 		t.Fatalf("DescribeUserProfile of a deleted profile = %v, want ResourceNotFound", err)
 	}
 }
 
-func TestTeardownMustGoAppsFirst(t *testing.T) {
+func TestDeletesGoChildrenFirst(t *testing.T) {
 	s := sagemaker.New()
 	c := newClient(t, s)
-	id := createDomain(t, c, "teardown", "rec-1")
+	id := createDomain(t, c, "teardown", "run-1")
 	describeDomain(t, c, id)
-	createProfile(t, c, id, "default-user")
-	if _, err := s.PutSpace(region, sagemaker.Space{DomainID: id, SpaceName: "canvas-space", OwnerUserProfileName: "default-user", SharingType: "Private"}); err != nil {
+	createProfile(t, c, id, user)
+	if _, err := s.PutSpace(region, sagemaker.Space{DomainID: id, SpaceName: "team-space", OwnerUserProfileName: user, SharingType: "Private"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutApp(region, sagemaker.App{DomainID: id, UserProfileName: "default-user", AppType: "JupyterServer", AppName: "default"}); err != nil {
+	if _, err := s.PutApp(region, sagemaker.App{DomainID: id, UserProfileName: user, AppType: "JupyterServer", AppName: "default"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutApp(region, sagemaker.App{DomainID: id, SpaceName: "canvas-space", AppType: "Canvas", AppName: "default", InstanceType: "ml.t3.medium"}); err != nil {
+	if _, err := s.PutApp(region, sagemaker.App{DomainID: id, SpaceName: "team-space", AppType: "CodeEditor", AppName: "default", InstanceType: "ml.m5.large"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -267,11 +266,11 @@ func TestTeardownMustGoAppsFirst(t *testing.T) {
 	if _, ok := errors.AsType[*types.ResourceInUse](err); !ok {
 		t.Fatalf("DeleteDomain with profiles = %v, want ResourceInUse", err)
 	}
-	_, err = c.DeleteUserProfile(t.Context(), &awssm.DeleteUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("default-user")})
+	_, err = c.DeleteUserProfile(t.Context(), &awssm.DeleteUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String(user)})
 	if _, ok := errors.AsType[*types.ResourceInUse](err); !ok {
 		t.Fatalf("DeleteUserProfile with an app = %v, want ResourceInUse", err)
 	}
-	_, err = c.DeleteSpace(t.Context(), &awssm.DeleteSpaceInput{DomainId: aws.String(id), SpaceName: aws.String("canvas-space")})
+	_, err = c.DeleteSpace(t.Context(), &awssm.DeleteSpaceInput{DomainId: aws.String(id), SpaceName: aws.String("team-space")})
 	if _, ok := errors.AsType[*types.ResourceInUse](err); !ok {
 		t.Fatalf("DeleteSpace with an app = %v, want ResourceInUse", err)
 	}
@@ -291,15 +290,15 @@ func TestTeardownMustGoAppsFirst(t *testing.T) {
 	if err != nil || len(apps.Apps) != 2 || apps.Apps[0].Status != types.AppStatusDeleted || apps.Apps[1].Status != types.AppStatusDeleted {
 		t.Fatalf("ListApps after deleting = %+v, %v, want both listed as Deleted", apps, err)
 	}
-	_, err = c.DeleteApp(t.Context(), &awssm.DeleteAppInput{DomainId: aws.String(id), AppType: types.AppTypeJupyterServer, AppName: aws.String("default"), UserProfileName: aws.String("default-user")})
+	_, err = c.DeleteApp(t.Context(), &awssm.DeleteAppInput{DomainId: aws.String(id), AppType: types.AppTypeJupyterServer, AppName: aws.String("default"), UserProfileName: aws.String(user)})
 	if e, ok := errors.AsType[*types.ResourceNotFound](err); !ok || !strings.Contains(e.ErrorMessage(), "has already been deleted") {
 		t.Fatalf("DeleteApp again = %v, want ResourceNotFound", err)
 	}
 
-	if _, err := c.DeleteSpace(t.Context(), &awssm.DeleteSpaceInput{DomainId: aws.String(id), SpaceName: aws.String("canvas-space")}); err != nil {
+	if _, err := c.DeleteSpace(t.Context(), &awssm.DeleteSpaceInput{DomainId: aws.String(id), SpaceName: aws.String("team-space")}); err != nil {
 		t.Fatalf("DeleteSpace: %v", err)
 	}
-	_, err = c.DeleteUserProfile(t.Context(), &awssm.DeleteUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("default-user")})
+	_, err = c.DeleteUserProfile(t.Context(), &awssm.DeleteUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String(user)})
 	if _, ok := errors.AsType[*types.ResourceInUse](err); !ok {
 		t.Fatalf("DeleteUserProfile owning a deleting space = %v, want ResourceInUse", err)
 	}
@@ -307,7 +306,7 @@ func TestTeardownMustGoAppsFirst(t *testing.T) {
 	if err != nil || len(spaces.Spaces) != 0 {
 		t.Fatalf("ListSpaces = %+v, %v", spaces, err)
 	}
-	if _, err := c.DeleteUserProfile(t.Context(), &awssm.DeleteUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String("default-user")}); err != nil {
+	if _, err := c.DeleteUserProfile(t.Context(), &awssm.DeleteUserProfileInput{DomainId: aws.String(id), UserProfileName: aws.String(user)}); err != nil {
 		t.Fatalf("DeleteUserProfile: %v", err)
 	}
 	if _, err := c.ListUserProfiles(t.Context(), &awssm.ListUserProfilesInput{DomainIdEquals: aws.String(id)}); err != nil {
@@ -331,7 +330,7 @@ func TestTeardownMustGoAppsFirst(t *testing.T) {
 func TestRetentionPolicyDeleteLeavesNoFileSystem(t *testing.T) {
 	s := sagemaker.New()
 	c := newClient(t, s)
-	id := createDomain(t, c, "gone", "rec-1")
+	id := createDomain(t, c, "gone", "run-1")
 	if _, err := c.DeleteDomain(t.Context(), &awssm.DeleteDomainInput{
 		DomainId:        aws.String(id),
 		RetentionPolicy: &types.RetentionPolicy{HomeEfsFileSystem: types.RetentionTypeDelete},
@@ -344,14 +343,17 @@ func TestRetentionPolicyDeleteLeavesNoFileSystem(t *testing.T) {
 	if _, err := c.ListDomains(t.Context(), &awssm.ListDomainsInput{}); err != nil {
 		t.Fatal(err)
 	}
+	if d, ok := s.LookupDomain(region, id); ok {
+		t.Fatalf("LookupDomain = %+v, want the domain gone", d)
+	}
 	if fs := s.RetainedFileSystems(); len(fs) != 0 {
 		t.Fatalf("RetainedFileSystems() = %+v, want none", fs)
 	}
 }
 
-// teardown deletes everything of a domain the way a resilient cleanup does:
-// it lists what remains, deletes it in dependency order, and tries again
-// until nothing remains, tolerating ResourceInUse from what is still going.
+// teardown lists what remains of a domain and deletes it, children first,
+// round after round until the domain is gone, tolerating ResourceInUse from
+// what is still deleting.
 func teardown(t *testing.T, c *awssm.Client, domainID string) {
 	t.Helper()
 	ctx := t.Context()
@@ -402,22 +404,22 @@ func teardown(t *testing.T, c *awssm.Client, domainID string) {
 	t.Fatalf("domain %s still exists after %d rounds", domainID, maxRounds)
 }
 
-func TestResilientTeardownConverges(t *testing.T) {
+func TestRepeatedTeardownConverges(t *testing.T) {
 	for _, settle := range []int{0, 1} {
 		s := sagemaker.New(sagemaker.WithSettleAfter(settle))
 		c := newClient(t, s)
-		id := createDomain(t, c, "converge", "rec-1")
+		id := createDomain(t, c, "converge", "run-1")
 		s.Settle()
-		createProfile(t, c, id, "default-user")
+		createProfile(t, c, id, user)
 		s.Settle()
 		if _, err := s.PutSpace(region, sagemaker.Space{DomainID: id, SpaceName: "shared", SharingType: "Shared"}); err != nil {
 			t.Fatal(err)
 		}
 		for _, a := range []sagemaker.App{
-			{DomainID: id, UserProfileName: "default-user", AppType: "JupyterServer", AppName: "default"},
-			{DomainID: id, UserProfileName: "default-user", AppType: "KernelGateway", AppName: "datascience-1-0-ml-t3-medium", Status: "Pending"},
+			{DomainID: id, UserProfileName: user, AppType: "JupyterServer", AppName: "default"},
+			{DomainID: id, UserProfileName: user, AppType: "KernelGateway", AppName: "kernel-1", Status: "Pending"},
 			{DomainID: id, SpaceName: "shared", AppType: "JupyterLab", AppName: "default"},
-			{DomainID: id, UserProfileName: "default-user", AppType: "JupyterServer", AppName: "old", Status: "Deleted"},
+			{DomainID: id, UserProfileName: user, AppType: "JupyterServer", AppName: "old", Status: "Deleted"},
 		} {
 			if _, err := s.PutApp(region, a); err != nil {
 				t.Fatal(err)
@@ -433,11 +435,11 @@ func TestResilientTeardownConverges(t *testing.T) {
 func TestHostingResourcesListedAndDeleted(t *testing.T) {
 	s := sagemaker.New()
 	c := newClient(t, s)
-	mine := map[string]string{"DomainId": "d-000000000001"}
+	mine := map[string]string{"domain-ref": "d-000000000001"}
 	for i, name := range []string{"ep-a", "ep-b", "ep-c"} {
 		tags := mine
 		if i == 1 {
-			tags = map[string]string{"DomainId": "d-other"}
+			tags = map[string]string{"domain-ref": "d-other"}
 		}
 		if _, err := s.PutEndpoint(region, sagemaker.Endpoint{EndpointName: name, Tags: tags}); err != nil {
 			t.Fatal(err)
@@ -487,6 +489,14 @@ func TestHostingResourcesListedAndDeleted(t *testing.T) {
 		aws.ToString(fgs.FeatureGroupSummaries[0].FeatureGroupArn) != "arn:aws:sagemaker:us-east-1:123456789012:feature-group/features_1" {
 		t.Fatalf("ListFeatureGroups = %+v, %v", fgs, err)
 	}
+	tags, err := c.ListTags(t.Context(), &awssm.ListTagsInput{ResourceArn: fgs.FeatureGroupSummaries[0].FeatureGroupArn})
+	if err != nil || len(tags.Tags) != 1 {
+		t.Fatalf("ListTags of the feature group = %+v, %v", tags, err)
+	}
+	_, err = c.DeleteFeatureGroup(t.Context(), &awssm.DeleteFeatureGroupInput{FeatureGroupName: aws.String("features_1")})
+	if _, ok := errors.AsType[*types.ResourceNotFound](err); !ok {
+		t.Fatalf("DeleteFeatureGroup in another case = %v, want ResourceNotFound", err)
+	}
 	if _, err := c.DeleteFeatureGroup(t.Context(), &awssm.DeleteFeatureGroupInput{FeatureGroupName: aws.String("Features_1")}); err != nil {
 		t.Fatalf("DeleteFeatureGroup: %v", err)
 	}
@@ -517,24 +527,83 @@ func TestHostingResourcesListedAndDeleted(t *testing.T) {
 	}
 }
 
+func TestStatusFiltersSeeWhatTheirLookSettles(t *testing.T) {
+	s := sagemaker.New()
+	c := newClient(t, s)
+	if _, err := s.PutEndpoint(region, sagemaker.Endpoint{EndpointName: "ep-new", Status: "Creating"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutFeatureGroup(region, sagemaker.FeatureGroup{FeatureGroupName: "fg-new", Status: "Creating"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutMonitoringSchedule(region, sagemaker.MonitoringSchedule{MonitoringScheduleName: "ms-new", Status: "Pending"}); err != nil {
+		t.Fatal(err)
+	}
+	eps, err := c.ListEndpoints(t.Context(), &awssm.ListEndpointsInput{StatusEquals: types.EndpointStatusInService})
+	if err != nil || len(eps.Endpoints) != 1 {
+		t.Fatalf("ListEndpoints InService = %+v, %v, want the endpoint that settled", eps, err)
+	}
+	fgs, err := c.ListFeatureGroups(t.Context(), &awssm.ListFeatureGroupsInput{FeatureGroupStatusEquals: types.FeatureGroupStatusCreated})
+	if err != nil || len(fgs.FeatureGroupSummaries) != 1 {
+		t.Fatalf("ListFeatureGroups Created = %+v, %v, want the group that settled", fgs, err)
+	}
+	ms, err := c.ListMonitoringSchedules(t.Context(), &awssm.ListMonitoringSchedulesInput{StatusEquals: types.ScheduleStatusScheduled})
+	if err != nil || len(ms.MonitoringScheduleSummaries) != 1 {
+		t.Fatalf("ListMonitoringSchedules Scheduled = %+v, %v, want the schedule that settled", ms, err)
+	}
+}
+
+func TestListTagsFindsAppsBySpaceOrProfile(t *testing.T) {
+	s := sagemaker.New()
+	c := newClient(t, s)
+	id := createDomain(t, c, "tags", "run-1")
+	describeDomain(t, c, id)
+	createProfile(t, c, id, user)
+	if _, err := s.PutSpace(region, sagemaker.Space{DomainID: id, SpaceName: "shared", Tags: map[string]string{"kind": "space"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []sagemaker.App{
+		{DomainID: id, UserProfileName: user, AppType: "JupyterLab", AppName: "default", Tags: map[string]string{"kind": "profile-app"}},
+		{DomainID: id, SpaceName: "shared", AppType: "JupyterLab", AppName: "default", Tags: map[string]string{"kind": "space-app"}},
+	} {
+		app, err := s.PutApp(region, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tags, err := c.ListTags(t.Context(), &awssm.ListTagsInput{ResourceArn: aws.String(app.AppARN)})
+		if err != nil || len(tags.Tags) != 1 || aws.ToString(tags.Tags[0].Value) != a.Tags["kind"] {
+			t.Fatalf("ListTags %s = %+v, %v", app.AppARN, tags, err)
+		}
+	}
+	spaces := s.Spaces()
+	tags, err := c.ListTags(t.Context(), &awssm.ListTagsInput{ResourceArn: aws.String(spaces[0].SpaceARN)})
+	if err != nil || len(tags.Tags) != 1 || aws.ToString(tags.Tags[0].Value) != "space" {
+		t.Fatalf("ListTags of the space = %+v, %v", tags, err)
+	}
+	_, err = c.ListTags(t.Context(), &awssm.ListTagsInput{ResourceArn: aws.String("arn:aws:sagemaker:eu-west-1:123456789012:domain/" + id)})
+	if sdkerr.AWSCode(err) != "ValidationException" {
+		t.Fatalf("ListTags in another region = %v, want ValidationException", err)
+	}
+}
+
 func TestPresignedDomainURL(t *testing.T) {
 	s := sagemaker.New()
 	c := newClient(t, s)
-	id := createDomain(t, c, "signed", "rec-1")
+	id := createDomain(t, c, "signed", "run-1")
 	describeDomain(t, c, id)
-	_, err := c.CreatePresignedDomainUrl(t.Context(), &awssm.CreatePresignedDomainUrlInput{DomainId: aws.String(id), UserProfileName: aws.String("default-user")})
+	_, err := c.CreatePresignedDomainUrl(t.Context(), &awssm.CreatePresignedDomainUrlInput{DomainId: aws.String(id), UserProfileName: aws.String(user)})
 	if _, ok := errors.AsType[*types.ResourceNotFound](err); !ok {
 		t.Fatalf("CreatePresignedDomainUrl without a profile = %v, want ResourceNotFound", err)
 	}
-	createProfile(t, c, id, "default-user")
+	createProfile(t, c, id, user)
 	out, err := c.CreatePresignedDomainUrl(t.Context(), &awssm.CreatePresignedDomainUrlInput{
-		DomainId: aws.String(id), UserProfileName: aws.String("default-user"), SessionExpirationDurationInSeconds: aws.Int32(43200),
+		DomainId: aws.String(id), UserProfileName: aws.String(user), SessionExpirationDurationInSeconds: aws.Int32(3600),
 	})
 	if err != nil || !strings.HasPrefix(aws.ToString(out.AuthorizedUrl), "https://"+id+".studio.us-east-1.sagemaker.aws/auth?token=") {
 		t.Fatalf("CreatePresignedDomainUrl = %+v, %v", out, err)
 	}
 	urls := s.PresignedURLs()
-	if len(urls) != 1 || urls[0].URL != aws.ToString(out.AuthorizedUrl) || urls[0].SessionExpirationDurationInSeconds != 43200 || urls[0].ExpiresInSeconds != 300 {
+	if len(urls) != 1 || urls[0].URL != aws.ToString(out.AuthorizedUrl) || urls[0].SessionExpirationDurationInSeconds != 3600 || urls[0].ExpiresInSeconds != 300 {
 		t.Fatalf("PresignedURLs() = %+v", urls)
 	}
 }
@@ -546,7 +615,7 @@ func TestFailedOperationsLeaveFailedResources(t *testing.T) {
 	)
 	s := sagemaker.New(sagemaker.WithFaults(faults))
 	c := newClient(t, s)
-	id := createDomain(t, c, "doomed", "rec-1")
+	id := createDomain(t, c, "doomed", "run-1")
 	d := describeDomain(t, c, id)
 	if d.Status != types.DomainStatusFailed || aws.ToString(d.FailureReason) != "No capacity for EFS in us-east-1a" {
 		t.Fatalf("describe = %s %q, want Failed with the fault's message", d.Status, aws.ToString(d.FailureReason))
@@ -570,10 +639,10 @@ func TestLostResponseLeavesTheDomainMade(t *testing.T) {
 	faults := fault.New().Add(fault.Rule{Method: "sagemaker.CreateDomain", Nth: 1, Fault: fault.LoseResponse()})
 	s := sagemaker.New(sagemaker.WithFaults(faults))
 	c := newClient(t, s)
-	if _, err := c.CreateDomain(t.Context(), domainInput("lost", "rec-1")); err == nil {
+	if _, err := c.CreateDomain(t.Context(), domainInput("lost", "run-1")); err == nil {
 		t.Fatal("CreateDomain succeeded, want the lost response's error")
 	}
-	if _, err := c.CreateDomain(t.Context(), domainInput("lost", "rec-1")); err != nil {
+	if _, err := c.CreateDomain(t.Context(), domainInput("lost", "run-1")); err != nil {
 		t.Fatalf("CreateDomain again: %v", err)
 	}
 	if domains := s.Domains(); len(domains) != 2 || domains[0].DomainName != domains[1].DomainName {
@@ -585,13 +654,24 @@ func TestRoleCheckAndDomainLimit(t *testing.T) {
 	var ready atomic.Bool
 	s := sagemaker.New(sagemaker.WithRoleCheck(func(arn string) bool { return arn == role && ready.Load() }), sagemaker.WithDomainLimit(1))
 	c := newClient(t, s)
-	_, err := c.CreateDomain(t.Context(), domainInput("early", "rec-1"))
+	_, err := c.CreateDomain(t.Context(), domainInput("early", "run-1"))
 	if sdkerr.AWSCode(err) != "ValidationException" || !strings.Contains(err.Error(), "sts:AssumeRole") {
 		t.Fatalf("CreateDomain before the role propagated = %v, want ValidationException naming sts:AssumeRole", err)
 	}
 	ready.Store(true)
-	createDomain(t, c, "ready", "rec-1")
-	_, err = c.CreateDomain(t.Context(), domainInput("second", "rec-2"))
+	in := domainInput("space-role", "run-1")
+	in.DefaultSpaceSettings = &types.DefaultSpaceSettings{ExecutionRole: aws.String(spaceRole)}
+	_, err = c.CreateDomain(t.Context(), in)
+	if sdkerr.AWSCode(err) != "ValidationException" || !strings.Contains(err.Error(), spaceRole) {
+		t.Fatalf("CreateDomain with a space role SageMaker cannot assume = %v, want ValidationException naming it", err)
+	}
+	in.DefaultSpaceSettings.ExecutionRole = aws.String("space-execution")
+	_, err = c.CreateDomain(t.Context(), in)
+	if sdkerr.AWSCode(err) != "ValidationException" || !strings.Contains(err.Error(), "defaultSpaceSettings.executionRole") {
+		t.Fatalf("CreateDomain with a malformed space role = %v, want ValidationException", err)
+	}
+	createDomain(t, c, "ready", "run-1")
+	_, err = c.CreateDomain(t.Context(), domainInput("second", "run-2"))
 	if e, ok := errors.AsType[*types.ResourceLimitExceeded](err); !ok || !strings.Contains(e.ErrorMessage(), "is 1 Domains") {
 		t.Fatalf("CreateDomain past the limit = %v, want ResourceLimitExceeded", err)
 	}
