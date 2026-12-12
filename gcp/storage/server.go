@@ -222,7 +222,8 @@
 // folder's trailing "/"; an insert names the bucket, object or managed
 // folder it creates, and buckets.list names
 // "projects/my-project/b". The JSON API has no long-running operations, so
-// [fault.ModeFailOperation] fails a call as [fault.ModeReject] does.
+// [fault.ModeFailOperation] fails a call as [fault.ModeReject] does. Its
+// errors carry no google.rpc.Code, so [fault.Fault.RPCCode] is ignored.
 //
 // [WithPolicy] grants the caller a set of IAM permissions and refuses a call
 // that needs one it lacks with 403 forbidden, before any fault. A call needs

@@ -9,6 +9,7 @@ import (
 
 	"github.com/parallelworks/squall/fault"
 	"github.com/parallelworks/squall/internal/reason"
+	"github.com/parallelworks/squall/internal/rpccode"
 )
 
 type apiError struct {
@@ -17,8 +18,8 @@ type apiError struct {
 	Reason   string
 	Domain   string
 	Metadata map[string]string
-	// rpc, when set, is the google.rpc.Code name the error carries in place of the one its status maps to.
-	rpc string
+	// code, when set, is the google.rpc.Code the error carries in place of the one its status maps to.
+	code fault.RPCCode
 }
 
 func (e *apiError) Error() string { return fmt.Sprintf("%d %s", e.Status, e.Message) }
@@ -36,7 +37,7 @@ func aborted() *apiError {
 	return &apiError{
 		Status:  http.StatusConflict,
 		Message: "There were concurrent policy changes. Please retry the whole read-modify-write with exponential backoff.",
-		rpc:     "ABORTED",
+		code:    fault.CodeAborted,
 	}
 }
 
@@ -46,6 +47,7 @@ func faultError(f fault.Fault) *apiError {
 		Message: f.ErrorMessage(),
 		Reason:  reason.UpperSnake(f.Reason),
 		Domain:  service,
+		code:    f.RPCCode,
 	}
 }
 
@@ -64,32 +66,6 @@ func permissionDenied(perm, resource string) *apiError {
 		Domain:   "iam.googleapis.com",
 		Metadata: map[string]string{"permission": perm, "resource": full},
 	}
-}
-
-// rpcNames follow Google's HTTP mapping of google.rpc.Code.
-var rpcNames = map[int]string{
-	http.StatusBadRequest:          "INVALID_ARGUMENT",
-	http.StatusUnauthorized:        "UNAUTHENTICATED",
-	http.StatusForbidden:           "PERMISSION_DENIED",
-	http.StatusNotFound:            "NOT_FOUND",
-	http.StatusConflict:            "ALREADY_EXISTS",
-	http.StatusPreconditionFailed:  "FAILED_PRECONDITION",
-	http.StatusTooManyRequests:     "RESOURCE_EXHAUSTED",
-	499:                            "CANCELLED",
-	http.StatusInternalServerError: "INTERNAL",
-	http.StatusNotImplemented:      "UNIMPLEMENTED",
-	http.StatusServiceUnavailable:  "UNAVAILABLE",
-	http.StatusGatewayTimeout:      "DEADLINE_EXCEEDED",
-}
-
-func rpcName(status int) string {
-	if name, ok := rpcNames[status]; ok {
-		return name
-	}
-	if status >= 500 {
-		return "INTERNAL"
-	}
-	return "UNKNOWN"
 }
 
 type rpcStatus struct {
@@ -113,7 +89,7 @@ func writeError(w http.ResponseWriter, e *apiError) {
 	}
 	writeJSON(w, e.Status, struct {
 		Error rpcStatus `json:"error"`
-	}{rpcStatus{Code: e.Status, Message: e.Message, Status: cmp.Or(e.rpc, rpcName(e.Status)), Details: details}})
+	}{rpcStatus{Code: e.Status, Message: e.Message, Status: rpccode.Of(e.Status, e.code).String(), Details: details}})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
