@@ -64,10 +64,22 @@
 //     it answers with the state in progress, as OCI does. [Server.Settle]
 //     finishes every change in progress.
 //   - A terminated instance stays listed, TERMINATED, for an hour of the
-//     server's clock, as OCI keeps it a while, and is gone after; a
-//     terminated network resource is gone at once, and a get answers 404.
-//     Terminating a TERMINATING instance is accepted again; a TERMINATED one
-//     answers 404. An action an instance's state does not allow answers 409
+//     server's clock, as OCI keeps it a while, and is gone after. A deleted
+//     network resource is gone once its delete finishes, and a get answers
+//     404. OCI shows a deleted VCN or subnet TERMINATED for a while first
+//     but does not say how long; [WithTerminatedNetworksVisible] keeps one
+//     TERMINATED to gets and lists, the lifecycleState filter included, for
+//     a number of reads or until [Server.Settle]. Such a subnet holds no
+//     CIDR block, DNS label, route table or security list and keeps nothing
+//     from being deleted, and such a VCN's default route table, security
+//     list and DHCP options are gone, as once they are removed. OCI
+//     documents none of this, nor calls on a TERMINATED VCN or subnet: here
+//     a delete answers 404, as for a TERMINATED instance, and a create in
+//     the VCN or a launch into the subnet answers 409 IncorrectState, as
+//     while it is TERMINATING.
+//     Terminating a TERMINATING instance, or deleting a TERMINATING network
+//     resource, is accepted again; terminating a TERMINATED instance answers
+//     404. An action an instance's state does not allow answers 409
 //     IncorrectState; one that would not change it, such as STOP on a
 //     STOPPED or stopping instance, is accepted, but a STOP or RESET of an
 //     instance that is resetting answers 409.
@@ -163,8 +175,11 @@ type Server struct {
 	now         func() time.Time
 	region      string
 	settleAfter int
-	shapes      map[string]Shape
-	images      map[string]Image
+	// terminatedReads is how many reads see a VCN or subnet TERMINATED; see
+	// WithTerminatedNetworksVisible.
+	terminatedReads int
+	shapes          map[string]Shape
+	images          map[string]Image
 
 	mu               sync.Mutex
 	nextID           uint64
@@ -224,6 +239,16 @@ func WithClock(now func() time.Time) Option {
 // negative n finishes changes only on [Server.Settle].
 func WithSettleAfter(n int) Option {
 	return func(s *Server) { s.settleAfter = n }
+}
+
+// WithTerminatedNetworksVisible keeps a VCN or subnet visible once its delete
+// finishes, TERMINATED, to n more reads, gets of it and lists that would show
+// it, or with a negative n until [Server.Settle]. Then it is gone. The
+// default, 0, removes it as its delete finishes, so a get answers 404. OCI
+// keeps a deleted VCN or subnet TERMINATED for a while but does not document
+// how long.
+func WithTerminatedNetworksVisible(n int) Option {
+	return func(s *Server) { s.terminatedReads = n }
 }
 
 // WithShape adds sh, or replaces the shape with its name.
@@ -351,7 +376,10 @@ func (s *Server) registerRoutes() {
 	s.svc.Handle(routes...)
 }
 
-// Settle finishes every change in progress.
+// Settle finishes every change in progress and removes the VCNs and subnets
+// [WithTerminatedNetworksVisible] keeps TERMINATED. One whose delete it
+// finishes is then TERMINATED like any other, for the reads that option
+// allows or until the next Settle.
 func (s *Server) Settle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

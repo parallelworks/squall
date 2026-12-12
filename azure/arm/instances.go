@@ -83,6 +83,9 @@ func (s *Server) putInstance(c *call) (*reply, *apiError) {
 	if res == nil || res.kind != vmssKind {
 		return nil, resourceNotFound(vmssKind.typ, c.val("name"), c.val("rg"))
 	}
+	if err := uniformOnly(res); err != nil {
+		return nil, err
+	}
 	if res.state == stateDeleting {
 		return nil, markedForDeletion(res, "Update VM")
 	}

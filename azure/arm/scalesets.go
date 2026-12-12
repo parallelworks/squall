@@ -35,6 +35,9 @@ const (
 )
 
 type scaleSet struct {
+	// flexible marks a scale set in the Flexible orchestration mode, whose VMs
+	// are virtual machines that name it, not instances of its own.
+	flexible         bool
 	skuName, skuTier string
 	capacity         int
 	createdUncounted bool
@@ -101,9 +104,16 @@ func (sc *scaleSet) sorted() []*instance {
 
 func vmssID(c *call) string { return resourceID(c, vmssKind.typ, c.val("name")) }
 
+const (
+	modeUniform  = "Uniform"
+	modeFlexible = "Flexible"
+)
+
 // vmssBody is a parsed scale set create or update.
 type vmssBody struct {
 	*parsed
+	// mode is the orchestrationMode it gives, or "" when it gives none.
+	mode     string
 	sku      *skuSpec
 	nics     []nicConfig
 	prefix   string
@@ -157,15 +167,24 @@ func parseScaleSet(c *call) (*vmssBody, *apiError) {
 		return nil, err
 	}
 	delete(p.top, "sku")
-	if mode := str(p.props, "orchestrationMode"); mode != "" && !strings.EqualFold(mode, "Uniform") {
-		return nil, unsupported("orchestrationMode %s is not supported; only Uniform scale sets are", mode)
+	switch mode := str(p.props, "orchestrationMode"); {
+	case mode == "":
+	case strings.EqualFold(mode, modeUniform):
+		b.mode = modeUniform
+	case strings.EqualFold(mode, modeFlexible):
+		b.mode = modeFlexible
+	default:
+		return nil, unsupported("orchestrationMode %s is not supported; only Uniform and Flexible scale sets are", mode)
 	}
 	vmp, err := object(p.props, "virtualMachineProfile")
 	if err != nil {
 		return nil, err
 	}
 	if vmp == nil {
-		return nil, requiredParameter("virtualMachineProfile")
+		if b.mode == modeUniform {
+			return nil, requiredParameter("virtualMachineProfile")
+		}
+		return b, nil
 	}
 	if err := checkMembers(vmp, "VirtualMachineScaleSetVMProfile", "properties.virtualMachineProfile",
 		"applicationProfile", "billingProfile", "capacityReservation", "diagnosticsProfile", "evictionPolicy",
@@ -329,20 +348,31 @@ func (s *Server) putScaleSet(c *call) (*reply, *apiError) {
 		return nil, err
 	}
 	res, status := existing, http.StatusOK
+	flexible := b.mode == modeFlexible || b.mode == "" && res != nil && res.scale.flexible
 	switch {
-	case res == nil && b.sku == nil:
+	case res != nil && b.mode != "" && flexible != res.scale.flexible:
+		return nil, changeNotAllowed("orchestrationMode")
+	case !flexible && b.profile == "":
+		return nil, requiredParameter("virtualMachineProfile")
+	case res == nil && b.sku == nil && b.profile != "":
 		return nil, requiredParameter("sku")
-	case res == nil && b.sku.name == "":
+	case res == nil && b.sku != nil && b.sku.name == "":
 		return nil, requiredParameter("sku.name")
 	case res != nil && b.sku != nil && !b.sku.capacitySet:
 		return nil, requiredParameter("sku.capacity")
-	case res == nil:
-		res, status = s.newResource(c, vmssKind, id, b.parsed), http.StatusCreated
-		res.scale = &scaleSet{instances: map[int]*instance{}, createdUncounted: !b.sku.capacitySet}
-	case res.loc != b.location:
+	case res != nil && res.loc != b.location:
 		return nil, wrongLocation(res.name, res.loc, b.location, res.group)
-	case b.prefix != "" && !strings.EqualFold(b.prefix, res.scale.prefix):
+	case res != nil && b.prefix != "" && !strings.EqualFold(b.prefix, res.scale.prefix):
 		return nil, changeNotAllowed("computerNamePrefix")
+	}
+	if flexible {
+		if err := checkFlexible(res, b); err != nil {
+			return nil, err
+		}
+	}
+	if res == nil {
+		res, status = s.newResource(c, vmssKind, id, b.parsed), http.StatusCreated
+		res.scale = &scaleSet{flexible: flexible, instances: map[int]*instance{}, createdUncounted: b.sku == nil || !b.sku.capacitySet}
 	}
 	for _, cfg := range b.nics {
 		for _, spec := range cfg.ips {
@@ -360,7 +390,7 @@ func (s *Server) putScaleSet(c *call) (*reply, *apiError) {
 	paths := computeOps(c, b.location)
 	if c.opFault != nil {
 		op := s.begin(c, paths, 0, nil)
-		if status == http.StatusCreated {
+		if status == http.StatusCreated && b.sku != nil {
 			sc.skuName, sc.skuTier, sc.capacity = b.sku.name, b.sku.tier, capacity
 		}
 		return accepted(c, op, status, status, false, func() []byte { return withState(res, putState(status), render) }), nil
@@ -383,6 +413,39 @@ func (s *Server) putScaleSet(c *call) (*reply, *apiError) {
 	s.update(res, b.parsed)
 	s.resources[key(id)] = res
 	return s.rescale(c, res, capacity, status, putState(status)), nil
+}
+
+// checkFlexible rejects what the server does not model in b, a create or
+// update of the Flexible scale set res (nil when it is new), and the
+// properties Microsoft documents Flexible scale sets do not support, whose
+// errors it does not document.
+func checkFlexible(res *resource, b *vmssBody) *apiError {
+	switch {
+	case res != nil && (res.scale.profile != "") != (b.profile != ""):
+		return unsupported("adding or removing the virtualMachineProfile of an existing Flexible scale set is not supported")
+	case b.profile == "" && b.sku != nil:
+		return unsupported("a sku on a Flexible scale set without a virtualMachineProfile is not supported")
+	case b.sku != nil && b.sku.capacity > 0:
+		return unsupported("a Flexible scale set's sku.capacity must be 0, as the VMs it would create are not modeled; " +
+			"create VMs whose virtualMachineScaleSet names it instead")
+	}
+	if v, _ := boolean(b.props, "overprovision"); v {
+		return unsupported("overprovision is not supported in the Flexible orchestration mode")
+	}
+	if id, _ := b.top["identity"].(map[string]any); strings.Contains(strings.ToLower(str(id, "type")), "systemassigned") {
+		return unsupported("a system-assigned identity is not supported in the Flexible orchestration mode; use a user-assigned one")
+	}
+	return nil
+}
+
+// uniformOnly refuses the scale set VM API on res when it is a Flexible scale
+// set, whose VMs are virtual machines, not instances it holds.
+func uniformOnly(res *resource) *apiError {
+	if res.scale.flexible {
+		return unsupported("the scale set VM API is not supported on Flexible scale set %s; "+
+			"its VMs are virtual machines whose virtualMachineScaleSet names it", res.name)
+	}
+	return nil
 }
 
 // repeatsCreate reports whether b repeats the create of res, a scale set
@@ -547,6 +610,9 @@ func (s *Server) patchScaleSet(c *call) (*reply, *apiError) {
 		return nil, err
 	}
 	sc := res.scale
+	if sc.flexible && sku != nil {
+		return nil, unsupported("updating the sku of a Flexible scale set is not supported")
+	}
 	capacity := sc.capacity
 	if sku != nil && sku.capacitySet {
 		capacity = sku.capacity
@@ -620,6 +686,11 @@ func (s *Server) deleteScaleSet(c *call) (*reply, *apiError) {
 	if op := s.deletion(vmssID(c)); op != nil {
 		return accepted(c, op, http.StatusOK, http.StatusAccepted, true, noBody), nil
 	}
+	if res := s.resources[key(vmssID(c))]; res != nil && res.scale.flexible {
+		if vms := s.flexibleVMs(res.id); len(vms) > 0 {
+			return nil, unsupported("deleting Flexible scale set %s while VMs are in it, such as %s, is not supported; delete them first", res.name, vms[0].id)
+		}
+	}
 	res, err := s.claim(vmssID(c), "")
 	if err != nil {
 		return nil, err
@@ -652,6 +723,11 @@ func (s *Server) deleteInstances(c *call) (*reply, *apiError) {
 	defer s.mu.Unlock()
 	if err := s.writableGroup(c); err != nil {
 		return nil, err
+	}
+	if res := s.resources[key(vmssID(c))]; res != nil {
+		if err := uniformOnly(res); err != nil {
+			return nil, err
+		}
 	}
 	res, err := s.claim(vmssID(c), "deleteInstances")
 	if err != nil {
@@ -696,14 +772,15 @@ func instanceNotFound() *apiError {
 func (s *Server) renderScaleSet(res *resource) map[string]any {
 	sc := res.scale
 	m, props := envelope(res)
-	sku := map[string]any{"name": sc.skuName, "tier": cmp.Or(sc.skuTier, "Standard"), "capacity": sc.capacity}
-	m["sku"] = sku
+	if sc.skuName != "" {
+		m["sku"] = map[string]any{"name": sc.skuName, "tier": cmp.Or(sc.skuTier, "Standard"), "capacity": sc.capacity}
+	}
 	props["uniqueId"] = res.guid
 	props["timeCreated"] = timestamp(res.created)
-	if _, ok := props["orchestrationMode"]; !ok {
-		props["orchestrationMode"] = "Uniform"
-	}
-	if _, ok := props["upgradePolicy"]; !ok {
+	props["orchestrationMode"] = modeUniform
+	if sc.flexible {
+		props["orchestrationMode"] = modeFlexible
+	} else if _, ok := props["upgradePolicy"]; !ok {
 		props["upgradePolicy"] = map[string]any{"mode": "Manual"}
 	}
 	if vmp, _ := props["virtualMachineProfile"].(map[string]any); vmp != nil {
@@ -796,6 +873,9 @@ func (s *Server) listInstances(c *call) (*reply, *apiError) {
 	if err != nil {
 		return nil, err
 	}
+	if err := uniformOnly(res); err != nil {
+		return nil, err
+	}
 	expand := c.query("$expand") != ""
 	observe := s.observer()
 	for _, inst := range res.scale.instances {
@@ -809,6 +889,9 @@ func (s *Server) listInstances(c *call) (*reply, *apiError) {
 func (s *Server) readInstance(c *call) (*resource, *instance, *apiError) {
 	res, err := s.readScaleSet(c)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := uniformOnly(res); err != nil {
 		return nil, nil, err
 	}
 	n, convErr := strconv.Atoi(c.val("index"))
@@ -901,14 +984,19 @@ func (s *Server) getInstancePublicIP(c *call) (*reply, *apiError) {
 
 // ScaleSet is a snapshot of a scale set.
 type ScaleSet struct {
-	ID                string
-	Name              string
-	Location          string
-	Tags              map[string]string
+	ID       string
+	Name     string
+	Location string
+	Tags     map[string]string
+	// OrchestrationMode is Uniform or Flexible.
+	OrchestrationMode string
+	// SKU is empty for a Flexible scale set made without one.
 	SKU               string
 	Capacity          int
 	ProvisioningState string
-	VMs               []ScaleSetVM
+	// VMs are a Uniform scale set's. A Flexible one's are the virtual
+	// machines whose ScaleSet names it.
+	VMs []ScaleSetVM
 }
 
 // ScaleSetVM is a snapshot of a VM in a scale set.
@@ -919,6 +1007,18 @@ type ScaleSetVM struct {
 	ProvisioningState  string
 	PrivateIPAddresses []string
 	PublicIPAddresses  []string
+}
+
+// flexibleVMs returns the VMs whose virtualMachineScaleSet is id, ordered by ID. The caller holds s.mu.
+func (s *Server) flexibleVMs(id string) []*resource {
+	var out []*resource
+	for _, res := range s.resources {
+		if res.vm != nil && key(refID(res.props, "virtualMachineScaleSet")) == key(id) {
+			out = append(out, res)
+		}
+	}
+	slices.SortFunc(out, func(a, b *resource) int { return cmp.Compare(a.id, b.id) })
+	return out
 }
 
 // ScaleSets returns the scale sets the server holds, ordered by ID, with
@@ -933,8 +1033,11 @@ func (s *Server) ScaleSets() []ScaleSet {
 			continue
 		}
 		set := ScaleSet{
-			ID: res.id, Name: res.name, Location: res.loc, Tags: maps.Clone(res.tags), SKU: sc.skuName,
-			Capacity: sc.capacity, ProvisioningState: res.state,
+			ID: res.id, Name: res.name, Location: res.loc, Tags: maps.Clone(res.tags), OrchestrationMode: modeUniform,
+			SKU: sc.skuName, Capacity: sc.capacity, ProvisioningState: res.state,
+		}
+		if sc.flexible {
+			set.OrchestrationMode = modeFlexible
 		}
 		for _, inst := range sc.sorted() {
 			vm := ScaleSetVM{

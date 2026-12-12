@@ -9,7 +9,7 @@ import (
 // WithPolicy makes the server refuse calls that need an IAM action p lacks,
 // as IAM refuses them, and records what each call needed. Without it every
 // call is allowed. It does not decide what SimulatePrincipalPolicy answers;
-// [WithPrincipal] does.
+// [WithPrincipal] and [WithPrincipalPolicy] do.
 func WithPolicy(p *access.Policy) Option {
 	return func(s *Server) { s.policy = p }
 }
