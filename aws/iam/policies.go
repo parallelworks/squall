@@ -64,8 +64,8 @@ func (s *Server) attachRolePolicy(p *params) (any, *apiError) {
 	if attached {
 		return nil, nil
 	}
-	if len(r.AttachedPolicies) >= s.policiesPerRole {
-		return nil, limitExceeded("PoliciesPerRole", s.policiesPerRole)
+	if s.attachedPolicyLimit > 0 && len(r.AttachedPolicies) >= s.attachedPolicyLimit {
+		return nil, limitExceeded("PoliciesPerRole", s.attachedPolicyLimit)
 	}
 	r.AttachedPolicies = slices.Insert(r.AttachedPolicies, i, arn)
 	return nil, nil

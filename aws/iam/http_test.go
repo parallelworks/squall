@@ -38,6 +38,21 @@ func form(action string, kv ...string) url.Values {
 	return v
 }
 
+// tooManyTags is a CreateRole with 51 tags, keys that differ only in case among them.
+func tooManyTags() url.Values {
+	v := form("CreateRole", "RoleName", "r", "AssumeRolePolicyDocument", trustPolicy)
+	for i := range 51 {
+		n := strconv.Itoa(i + 1)
+		key := "key" + strconv.Itoa(i/2)
+		if i%2 == 1 {
+			key = strings.ToUpper(key)
+		}
+		v.Set("Tags.member."+n+".Key", key)
+		v.Set("Tags.member."+n+".Value", "v")
+	}
+	return v
+}
+
 func TestResponsesUseTheQueryShape(t *testing.T) {
 	s := iam.New()
 	code, body := do(t, s, authorization, form("CreateRole", "RoleName", "Builder", "AssumeRolePolicyDocument", trustPolicy, "Path", "/ci/"))
@@ -112,6 +127,10 @@ func TestRequestsTheServerCannotRead(t *testing.T) {
 			"tags that differ in case", authorization, form("CreateRole", "RoleName", "r", "AssumeRolePolicyDocument", trustPolicy,
 				"Tags.member.1.Key", "team", "Tags.member.1.Value", "a", "Tags.member.2.Key", "Team", "Tags.member.2.Value", "b"), http.StatusBadRequest,
 			"InvalidInput", "Duplicate tag keys found",
+		},
+		{
+			"too many tags", authorization, tooManyTags(), http.StatusBadRequest,
+			"ValidationError", "1 validation error detected: Value at &#39;tags&#39; failed to satisfy constraint: Member must have length less than or equal to 50",
 		},
 		{
 			"a tag without a value", authorization, form("CreateRole", "RoleName", "r", "AssumeRolePolicyDocument", trustPolicy, "Tags.member.1.Key", "team"),
@@ -205,7 +224,7 @@ func TestSimulationPagesAHundredResultsByDefault(t *testing.T) {
 }
 
 func TestSeedingRefusesWhatTheAPIWould(t *testing.T) {
-	s := iam.New(iam.WithAccount("111122223333"), iam.WithPoliciesPerRole(1))
+	s := iam.New(iam.WithAccount("111122223333"), iam.WithAttachedPolicyLimit(1))
 	r, err := s.PutRole(iam.Role{Name: "Seeded", AssumeRolePolicyDocument: trustPolicy, AttachedPolicies: []string{"arn:aws:iam::aws:policy/ReadOnlyAccess"}})
 	if err != nil || r.ARN != "arn:aws:iam::111122223333:role/Seeded" || r.Path != "/" || r.MaxSessionDuration != 3600 || r.ID == "" {
 		t.Fatalf("PutRole = %+v, %v", r, err)
@@ -250,4 +269,18 @@ func TestSeedingRefusesWhatTheAPIWould(t *testing.T) {
 		}
 	}()
 	iam.New(iam.WithAccount("1234"))
+}
+
+func TestAZeroAttachedPolicyLimitIsNoLimit(t *testing.T) {
+	for _, limit := range []int{0, -1} {
+		s := iam.New(iam.WithAttachedPolicyLimit(limit))
+		if code, body := do(t, s, authorization, form("CreateRole", "RoleName", "r", "AssumeRolePolicyDocument", trustPolicy)); code != http.StatusOK {
+			t.Fatalf("create = %d %s", code, body)
+		}
+		for i := range 20 {
+			if code, body := do(t, s, authorization, form("AttachRolePolicy", "RoleName", "r", "PolicyArn", "arn:aws:iam::aws:policy/P"+strconv.Itoa(i))); code != http.StatusOK {
+				t.Fatalf("with limit %d, attach %d = %d %s", limit, i+1, code, body)
+			}
+		}
+	}
 }

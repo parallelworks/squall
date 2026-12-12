@@ -422,8 +422,8 @@ For AWS IAM:
 - Managed policies are only names: any AWS managed policy ARN attaches, and a
   customer managed one once `PutPolicy` holds it; others fail with
   `NoSuchEntity`. A role holds 10, IAM's default quota, unless
-  `WithPoliciesPerRole` sets another. Attached policies list by ARN, 100 to a
-  page by default.
+  `WithAttachedPolicyLimit` sets another or none. Attached policies list by
+  ARN, 100 to a page by default.
 - `SimulatePrincipalPolicy` answers for a user, group or role from the
   `access.Policy` the test grants it with `WithPrincipal` or `PutPrincipal`:
   each action is `allowed` when the policy grants it and `implicitDeny`

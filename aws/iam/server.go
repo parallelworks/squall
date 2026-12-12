@@ -44,7 +44,7 @@
 //     the account attaches once [Server.PutPolicy] holds it. Any other
 //     policy fails with NoSuchEntity. Attaching a policy the role has
 //     succeeds and changes nothing, and a role holds 10 managed policies
-//     unless [WithPoliciesPerRole] sets another quota.
+//     unless [WithAttachedPolicyLimit] sets another quota.
 //   - ListAttachedRolePolicies lists a role's policies ordered by ARN, 100 to
 //     a page unless MaxItems says otherwise. Its Marker is the stand-in's own
 //     opaque value.
@@ -110,21 +110,21 @@ const (
 
 	maxBody = 1 << 20
 
-	defaultAccount         = "123456789012"
-	defaultPoliciesPerRole = 10
+	defaultAccount             = "123456789012"
+	defaultAttachedPolicyLimit = 10
 )
 
 // Server is a stand-in for the AWS IAM API. Create one with [New]. It is safe
 // for concurrent use.
 type Server struct {
-	faults          *fault.Injector
-	policy          *access.Policy
-	account         string
-	policiesPerRole int
-	now             func() time.Time
-	seeds           []principalSeed
-	actions         map[string]action
-	requests        atomic.Uint64
+	faults              *fault.Injector
+	policy              *access.Policy
+	account             string
+	attachedPolicyLimit int
+	now                 func() time.Time
+	seeds               []principalSeed
+	actions             map[string]action
+	requests            atomic.Uint64
 
 	mu         sync.Mutex
 	nextID     uint64
@@ -153,22 +153,23 @@ func WithAccount(id string) Option {
 	return func(s *Server) { s.account = id }
 }
 
-// WithPoliciesPerRole sets how many managed policies a role may have
-// attached before AttachRolePolicy fails with LimitExceeded. The default is
-// 10, IAM's default quota.
-func WithPoliciesPerRole(n int) Option {
-	return func(s *Server) { s.policiesPerRole = n }
+// WithAttachedPolicyLimit caps the managed policies a role may have
+// attached, as the account quota does. AttachRolePolicy past it fails with
+// LimitExceeded. The default is 10, IAM's default quota; 0 or less is no
+// limit.
+func WithAttachedPolicyLimit(n int) Option {
+	return func(s *Server) { s.attachedPolicyLimit = n }
 }
 
 // New returns a server holding no roles and the principals its options grant.
 func New(opts ...Option) *Server {
 	s := &Server{
-		account:         defaultAccount,
-		policiesPerRole: defaultPoliciesPerRole,
-		now:             time.Now,
-		roles:           map[string]*Role{},
-		policies:        map[string]bool{},
-		principals:      map[string]*access.Policy{},
+		account:             defaultAccount,
+		attachedPolicyLimit: defaultAttachedPolicyLimit,
+		now:                 time.Now,
+		roles:               map[string]*Role{},
+		policies:            map[string]bool{},
+		principals:          map[string]*access.Policy{},
 	}
 	for _, opt := range opts {
 		opt(s)

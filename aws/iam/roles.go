@@ -310,8 +310,8 @@ func (s *Server) PutRole(r Role) (Role, error) {
 			return Role{}, err
 		}
 	}
-	if len(r.AttachedPolicies) > s.policiesPerRole {
-		return Role{}, limitExceeded("PoliciesPerRole", s.policiesPerRole)
+	if s.attachedPolicyLimit > 0 && len(r.AttachedPolicies) > s.attachedPolicyLimit {
+		return Role{}, limitExceeded("PoliciesPerRole", s.attachedPolicyLimit)
 	}
 	stored, err := s.addRole(r)
 	if err != nil {
@@ -325,21 +325,19 @@ func (s *Server) PutRole(r Role) (Role, error) {
 func checkTags(v *violations, tags map[string]string, count int) bool {
 	if count > maxTags {
 		v.add("Value at 'tags' failed to satisfy constraint: Member must have length less than or equal to %d", maxTags)
+		return false
 	}
-	keys := slices.Sorted(maps.Keys(tags))
-	for i, k := range keys {
+	folded := make(map[string]bool, len(tags))
+	duplicate := false
+	for i, k := range slices.Sorted(maps.Keys(tags)) {
 		at := "tags." + strconv.Itoa(i+1) + ".member"
 		tagKeyField.check(v, at+".key", k)
 		tagValueField.check(v, at+".value", tags[k])
+		lower := strings.ToLower(k)
+		duplicate = duplicate || folded[lower]
+		folded[lower] = true
 	}
-	for i := range keys {
-		for _, other := range keys[i+1:] {
-			if strings.EqualFold(keys[i], other) {
-				return true
-			}
-		}
-	}
-	return false
+	return duplicate
 }
 
 // LookupRole returns the role named name, without regard to case.
