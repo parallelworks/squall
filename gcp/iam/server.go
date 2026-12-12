@@ -9,6 +9,84 @@
 // option.WithEndpoint(srv.URL) and option.WithoutAuthentication(). A
 // [fault.Injector] makes chosen calls fail, including after they took effect,
 // so tests can check that code which retries converges.
+//
+// It covers:
+//
+//   - service accounts: create, get, list, delete, undelete, enable, disable;
+//   - their keys: get, list, delete.
+//
+// Other methods, such as patch, signBlob, getIamPolicy, keys.create and
+// keys.upload, and the API's other resources, such as roles, answer 404.
+// Where it differs from IAM:
+//
+//   - Projects are not created through the API: a test seeds them with
+//     [WithProject] or [Server.PutProject], or links a gcp/resourcemanager
+//     server with [WithResourceManager], whose projects are then this
+//     server's too. A project is named by ID or number, and the server names
+//     accounts by project ID, as the API does. A project the server does not
+//     hold answers 403 PERMISSION_DENIED, as the API answers for a project
+//     that does not exist or that the caller cannot see.
+//   - An account is named projects/{project}/serviceAccounts/{email} or
+//     projects/{project}/serviceAccounts/{uniqueId}, or with projects/- in
+//     place of the project; another form, such as the bare account ID,
+//     answers 400. An account the server does not hold answers 404 NOT_FOUND
+//     under its project, and 403 PERMISSION_DENIED under projects/-, as the
+//     API documents. An account is found only under its own project or
+//     projects/-. create and list need a project, not projects/-.
+//   - create takes accountId, displayName and description, and checks them as
+//     the API documents: an ID of 6 to 30 lowercase letters, digits and
+//     hyphens that starts with a letter and does not end with a hyphen, a
+//     display name of at most 100 bytes and a description of at most 256. An
+//     ID the project's live accounts hold answers 409 ALREADY_EXISTS. The
+//     email is {id}@{project}.iam.gserviceaccount.com, the unique ID and
+//     OAuth 2.0 client ID are the same 21-digit number, never reused, and the
+//     etag is the constant the API answers in that deprecated field. Domain-
+//     scoped projects are not supported.
+//   - list answers a project's live accounts in order of email, 20 to a page
+//     by default and at most 100, taking larger page sizes down to 100.
+//   - A deleted account is gone from get, list and the keys methods, and its
+//     ID is free for a new account with a new unique ID. undelete restores it
+//     by unique ID for 30 days by the server's clock ([WithClock]), keys
+//     included, and answers 400 FAILED_PRECONDITION if a live account holds
+//     its email or the unique ID names a live account. An email is refused
+//     with 400 rather than guessed at.
+//   - enable and disable set the account's disabled field and change nothing
+//     else; a disabled account can still be used through the API.
+//   - An account has only the keys a test seeds with [Server.PutKey]; the API
+//     also lists the system-managed keys Google makes. The server keeps no key
+//     material, so keys.get refuses a publicKeyType other than TYPE_NONE with
+//     400. keys.list takes keyTypes USER_MANAGED and SYSTEM_MANAGED, refusing
+//     KEY_TYPE_UNSPECIFIED and a repeated type with 400, as the API
+//     documents. Deleting a system-managed key is refused with 400
+//     FAILED_PRECONDITION.
+//   - Request fields are named in lowerCamelCase, as the client sends them;
+//     unknown fields, and output-only fields in a create, are rejected with
+//     400. The discovery document's standard parameters are accepted and
+//     ignored, and an alt other than json is rejected with 400. Error
+//     messages are the stand-in's own, except the API's permission and
+//     already-exists messages.
+//
+// Fault method names are the API's method IDs, such as
+// "iam.projects.serviceAccounts.get" and
+// "iam.projects.serviceAccounts.keys.list". A call's resource is its path
+// below /v1/ without its verb, as the request names it, such as
+// "projects/-/serviceAccounts/sa@my-project.iam.gserviceaccount.com/keys", except a
+// create's, which is the account it makes:
+// "projects/{project}/serviceAccounts/{email}", by project ID when the server
+// holds the project. [fault.FailOperation] fails a call as [fault.Reject]
+// does, since none of these methods starts an operation.
+//
+// [WithPolicy] grants the caller a set of IAM permissions and refuses a call
+// that needs one it lacks with 403 PERMISSION_DENIED, before any fault:
+// iam.serviceAccounts.create, iam.serviceAccounts.get,
+// iam.serviceAccounts.list, iam.serviceAccounts.delete,
+// iam.serviceAccounts.undelete, iam.serviceAccounts.enable,
+// iam.serviceAccounts.disable, iam.serviceAccountKeys.get,
+// iam.serviceAccountKeys.list and iam.serviceAccountKeys.delete.
+//
+// A lost response aborts the handler with [http.ErrAbortHandler] after
+// sending the response header, so the [http.Server] serving it closes the
+// connection. Calling ServeHTTP directly propagates that panic.
 package iam
 
 import (
@@ -52,8 +130,10 @@ type Server struct {
 	accounts, byUniqueID map[string]*account
 	// deleted holds deleted accounts by unique ID until they can no longer be undeleted.
 	deleted map[string]*account
-	nextID  uint64
-	nextKey uint64
+	// deletions holds deletes in the order they happened, for purging.
+	deletions []deletion
+	nextID    uint64
+	nextKey   uint64
 }
 
 type seedProject struct {

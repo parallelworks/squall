@@ -285,13 +285,39 @@ func (s *Server) delete(c *call) (any, *apiError) {
 	delete(s.byUniqueID, a.UniqueID)
 	a.deleted = s.now()
 	s.deleted[a.UniqueID] = a
+	s.deletions = append(s.deletions, deletion{a.UniqueID, a.deleted})
 	return struct{}{}, nil
 }
 
-// purge forgets deleted accounts that can no longer be undeleted. The caller holds s.mu.
+type deletion struct {
+	uniqueID string
+	at       time.Time
+}
+
+// purge forgets deleted accounts that can no longer be undeleted, oldest
+// first, skipping deletes an undelete or a later delete superseded. The
+// caller holds s.mu.
 func (s *Server) purge() {
 	now := s.now()
-	maps.DeleteFunc(s.deleted, func(_ string, a *account) bool { return now.Sub(a.deleted) >= undeleteWindow })
+	n := 0
+	for _, d := range s.deletions {
+		if now.Sub(d.at) < undeleteWindow {
+			break
+		}
+		if a, ok := s.deleted[d.uniqueID]; ok && a.deleted.Equal(d.at) {
+			delete(s.deleted, d.uniqueID)
+		}
+		n++
+	}
+	s.deletions = s.deletions[n:]
+}
+
+// undeletable finds a deleted account by unique ID that can still be restored. The caller holds s.mu.
+func (s *Server) undeletable(uniqueID string) *account {
+	if a, ok := s.deleted[uniqueID]; ok && s.now().Sub(a.deleted) < undeleteWindow {
+		return a
+	}
+	return nil
 }
 
 func (s *Server) undelete(c *call) (any, *apiError) {
@@ -304,7 +330,7 @@ func (s *Server) undelete(c *call) (any, *apiError) {
 	if _, err := s.find(c); err == nil {
 		return nil, failedPrecondition("Service account %s is not deleted.", c.accountName())
 	}
-	a, err := s.resolve(c, func(ref string) *account { return s.deleted[ref] })
+	a, err := s.resolve(c, s.undeletable)
 	if err != nil {
 		return nil, err
 	}
