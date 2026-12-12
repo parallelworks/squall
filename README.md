@@ -25,7 +25,7 @@ failure replays from its seed.
 | [`aws/cur`](https://pkg.go.dev/github.com/parallelworks/squall/aws/cur) | AWS Cost and Usage Reports: report definitions (put with the API's field rules, a per-account limit and a check that the S3 bucket's policy allows report delivery, describe with pages, delete). |
 | [`aws/ec2`](https://pkg.go.dev/github.com/parallelworks/squall/aws/ec2) | Amazon EC2: instances (run with client tokens, describe with filters and pages, start, stop, terminate, change type or which attached volumes terminating deletes), images (describe, register from snapshots, deregister), instance types, EBS volumes (create, describe, attach, detach, delete), EBS snapshots (create, copy across regions, describe with filters and pages, delete), placement groups, tags, Elastic IP addresses (allocate, describe, release, associate with an interface or instance, disassociate), network interfaces (create with client tokens, describe, delete), and VPC networking: VPCs and their DNS attributes, subnets, availability zones, internet gateways (create, attach, detach, delete), NAT gateways on Elastic IP addresses, route tables with their routes and subnet associations, DHCP options, security groups (create, describe groups and rules with filters and pages, authorize and revoke ingress and egress rules, delete) with each VPC's default group, and VPC attachments to transit gateways the test sets up, refusing deletes with dependencies as EC2 does. |
 | [`aws/route53`](https://pkg.go.dev/github.com/parallelworks/squall/aws/route53) | Amazon Route 53: public and private hosted zones (create with caller references, get, list and list by name with pages, delete), public zones' delegation sets, private zones' VPC associations, tags, and record sets (change in atomic batches with CREATE, UPSERT and DELETE, list with pages), and changes (get). |
-| [`aws/s3`](https://pkg.go.dev/github.com/parallelworks/squall/aws/s3) | Amazon S3: general purpose buckets (create, head, list with pages and filters, delete), their tags, versioning, policy, CORS rules and request payment, objects (put, delete one or many, list with pages, prefixes and delimiters, list versions and delete markers), multipart uploads (create, upload parts, complete with S3's part checks, abort, list uploads and parts with pages), and Object Lock: bucket configuration with default retention, per-version GOVERNANCE and COMPLIANCE retention and legal holds that refuse deletes of a locked version, with governance bypass, on the server's clock. |
+| [`aws/s3`](https://pkg.go.dev/github.com/parallelworks/squall/aws/s3) | Amazon S3: general purpose buckets (create, head, list with pages and filters, delete), their tags, versioning, policy, CORS rules and request payment, other accounts' buckets, whose policies may grant reads such as `HeadBucket`, objects (put, delete one or many, with per-key errors a fault can script, list with pages, prefixes and delimiters, list versions and delete markers), multipart uploads (create, upload parts, complete with S3's part checks, abort, list uploads and parts with pages), and Object Lock: bucket configuration with default retention, per-version GOVERNANCE and COMPLIANCE retention and legal holds that refuse deletes of a locked version, with governance bypass, on the server's clock. |
 | [`azure/arm`](https://pkg.go.dev/github.com/parallelworks/squall/azure/arm) | Azure Resource Manager: resource groups (get, create or update, list with tag filters, list the resources in one, delete with everything in them that nothing outside uses), virtual machines (create or update, get, list, instance view, deallocate, start, delete) and their extensions (create or update, get, list, delete), Uniform scale sets (create or update, update, get, list, delete, delete instances) and their VMs, managed disks (VM OS disks included) and snapshots, with cross-region incremental snapshot copies whose completionPercent climbs to 100, Azure Compute Gallery galleries, image definitions and image versions with their replication status, virtual networks and their subnets, NAT gateways, public load balancers with backend pools and outbound rules, network security groups, network interfaces and public IP addresses, the IP configurations of scale set VMs, private DNS zones, virtual network links and A record sets, resource provider registration, storage accounts with their blob containers (soft-deleted ones listed, legal holds and immutability policies that block deletes), file shares with usage stats, snapshots and soft delete, queues and tables, Azure NetApp Files accounts, capacity pools, volumes, volume snapshots, caches, backup vaults with their backups, backup policies, snapshot policies and volume groups, the Blob service's data plane (containers, and block blobs put, listed with versions, snapshots, soft-deleted and uncommitted blobs, and deleted) with RBAC data actions and account network rules, Cost Management exports at a subscription's scope, Log Analytics workspaces (create or update, recover, get, list, delete with soft deletion) and the default workspace Application Insights makes for a component that names none, Cognitive Services deployments with partner model attestations, and long-running operations to poll. |
 | [`azure/graph`](https://pkg.go.dev/github.com/parallelworks/squall/azure/graph) | Microsoft Graph: the organization (list), a directory's domains (list) and users (create with Microsoft Entra's name and password rules, get by ID or user principal name, delete, permanently delete once deleted), with application permissions checked as Graph documents them. |
 | [`gcp/bigquery`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/bigquery) | BigQuery: datasets (insert with the API's ID and label rules, get, list with pages, patch friendly name, description and labels with etag checks, delete refusing a dataset that holds tables unless `deleteContents`), optionally refused in a project where a `gcp/serviceusage` server has not enabled the API. |
@@ -409,8 +409,13 @@ For Amazon S3:
   `PermanentRedirect` and `x-amz-bucket-region`, as S3 answers it.
 - There is one account. `PutForeignBucket` holds a name for another one, so
   creating it fails with `BucketAlreadyExists` and calls on it with
-  `AccessDenied` (403 for `HeadBucket`). Creating an owned bucket again
-  succeeds in us-east-1 and fails with `BucketAlreadyOwnedByYou` elsewhere.
+  `AccessDenied` (403 for `HeadBucket`), even calls the stand-in does not
+  implement, such as `GetObject`. Given the read actions that bucket's policy
+  grants, such as `s3:ListBucket`, the calls needing only them read it as an
+  empty bucket, so `HeadBucket` answers 200 with its region while
+  `ListBuckets`, which lists only the account's own buckets, never shows it.
+  Creating an owned bucket again succeeds in us-east-1 and fails with
+  `BucketAlreadyOwnedByYou` elsewhere.
 - `ListBuckets` with any parameter pages (10,000 buckets by default) and
   reports each bucket's region, as S3 does; with none it lists every bucket
   without regions. `ListObjectsV2` lists each key whose newest version is
@@ -445,6 +450,16 @@ For Amazon S3:
 - A fault rule's `Resource` is the bucket name, or `bucket/key` for an object
   call. A lost `HeadBucket` breaks off inside its status line, since a sent
   header would read as an answer.
+- `DeleteObjects` answers in one response, so a rule with no `Resource` fails
+  or loses it whole. A rule for `s3.DeleteObjects` itself, not `s3.*`, whose
+  `Resource` names one key, as `bucket/key`, or one version, as
+  `bucket/key?versionId=…`, fails that key alone: its
+  result is an `Error` with the fault's reason as its code, any code such as
+  `SlowDown` or `NoSuchVersion`, and the other keys are deleted. The failed
+  key is kept, except that `FailAfter` deletes it before reporting the error,
+  as S3 can for a delete that took effect. A well-formed version ID that
+  names no version deletes successfully, as in S3, so a per-key
+  `NoSuchVersion` for a well-formed ID comes only from a fault.
 
 For Amazon Route 53:
 
