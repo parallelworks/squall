@@ -869,18 +869,26 @@ For Oracle Cloud Infrastructure:
   `WithIdentity`. Every request must then carry an `Authorization:
   Signature` header that verifies against a registered key, as OCI requires,
   or it answers 401 `NotAuthenticated`, so the SDK's clients made with
-  `common.NewRawConfigurationProvider` work unchanged. The tests in `sdktest`
-  route each client's regional host, such as
-  `iaas.us-ashburn-1.oraclecloud.com`, to its stand-in through the client's
-  `HTTPClient`, so `SetRegion` is honored: a client set to another region
-  reaches nothing.
-- Each resource lives in a compartment, lists require `compartmentId` and
-  page with `page` and `opc-next-page`, creates honor `opc-retry-token`, and
-  updates and deletes honor `If-Match`. Errors carry OCI's `code` and
+  `common.NewRawConfigurationProvider` work unchanged. The signed `Date`
+  header is not checked against the server's clock, where OCI refuses one
+  more than five minutes off, so a test may set its own clock with
+  `WithClock`. The tests in `sdktest` route each client's regional host,
+  such as `iaas.us-ashburn-1.oraclecloud.com`, to its stand-in through the
+  client's `HTTPClient`, so `SetRegion` is honored: a client set to another
+  region reaches nothing.
+- Each resource lives in a compartment. Lists require `compartmentId`, but
+  for exports, which take `compartmentId`, `exportSetId` or `fileSystemId`,
+  tag definitions, which name their namespace, and objects and
+  pre-authenticated requests, which name their bucket. Lists page with
+  `page` and `opc-next-page`, but for objects, which page with `start` and
+  `nextStartWith`. Compute, Virtual Network and File Storage creates and
+  instance actions honor `opc-retry-token`; no Object Storage call does.
+  Updates and deletes honor `If-Match`. Errors carry OCI's `code` and
   `message` and an `opc-request-id`, and access the policy refuses answers
-  404 `NotAuthorizedOrNotFound`, as OCI hides what the caller may not see. A
-  defined tag whose namespace or key does not exist answers 400
-  `RelatedResourceNotAuthorizedOrNotFound`, as OCI answers.
+  404, `NotAuthorizedOrNotFound` or, for a bucket, `BucketNotFound`, as OCI
+  hides what the caller may not see. A defined tag whose namespace or key
+  does not exist answers 400 `RelatedResourceNotAuthorizedOrNotFound`, as
+  OCI answers.
 - `WithSettleAfter(n)` keeps a new resource `PROVISIONING` or `CREATING`,
   and a deleted one `TERMINATING` or `DELETING`, for `n` reads, or until the
   test calls `Settle`; a launch's VNIC attachment stays `ATTACHING` without a
@@ -888,16 +896,19 @@ For Oracle Cloud Infrastructure:
   fail once it settles: an instance ends `TERMINATED` and a file system or
   mount target `FAILED`. Terminated instances and deleted file storage
   resources stay listed for an hour of the server's clock.
-- Deletes are refused with 409 `Conflict` while something depends on the
-  resource, as OCI refuses them: a VCN with subnets or gateways, a subnet
-  with VNICs or a mount target's private IP, a gateway a route rule targets,
-  a file system or mount target with exports, and a bucket with objects or
-  pre-authenticated requests.
+- Deletes are refused while something depends on the resource, as OCI
+  refuses them. Compute, Virtual Network and File Storage answer 409
+  `Conflict`: a VCN with subnets or gateways, a subnet with VNICs or a mount
+  target's private IP, a gateway a route rule targets, and a file system or
+  mount target with exports. A bucket with pre-authenticated requests
+  answers 409 `PreauthenticatedRequestStillExists`, and one with objects 409
+  `BucketNotEmpty`.
 - Fault method names are `{service}.{resource}.{action}`, such as
   `core.instances.launch`, `core.vcns.delete`,
-  `objectstorage.buckets.create` or `filestorage.exports.create`, and a
-  rule's `Resource` is the call's path below the API version, such as
-  `instances/{id}`.
+  `objectstorage.buckets.create` or `filestorage.exports.create`. A rule's
+  `Resource` is the call's path below the API version, such as
+  `instances/{id}`, or for Object Storage below `/n/`, such as
+  `{namespace}/b/{bucket}`.
 
 ## Requirements
 
