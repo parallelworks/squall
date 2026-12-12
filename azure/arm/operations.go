@@ -182,7 +182,7 @@ func (s *Server) observer() func(*operation) {
 
 // Settle finishes every operation in progress, with the effects finishing
 // has, such as a VM reaching running or a deleted resource group going away,
-// ends the search indexer executions and ingestion jobs that are running, and
+// ends the search indexer executions and ingestion job runs in progress, and
 // takes one step of each snapshot copy that was already running.
 func (s *Server) Settle() {
 	s.mu.Lock()
@@ -200,7 +200,7 @@ func (s *Server) Settle() {
 		if res.searchData != nil {
 			s.settleSearch(res.searchData)
 		}
-		settleJobs(res)
+		s.settleJobs(res)
 	}
 	for _, res := range copies {
 		if copying(res) {

@@ -172,11 +172,11 @@ func parseSearchRequest(r *http.Request) *searchCall {
 	if err != nil {
 		host = r.Host
 	}
-	if labels := strings.Split(host, "."); len(labels) > 3 && strings.EqualFold(labels[1], "search") {
-		c.service, c.base = labels[0], scheme+"://"+r.Host
-	} else {
-		c.service, path, _ = strings.Cut(path, "/")
-		c.base = scheme + "://" + r.Host + "/" + c.service
+	var inHost bool
+	c.service, path, inHost = searchServiceIn(host, path)
+	c.base = scheme + "://" + r.Host
+	if !inHost {
+		c.base += "/" + c.service
 	}
 	segments := strings.Split(path, "/")
 	if m := odataKey.FindStringSubmatch(segments[0]); m != nil {
@@ -190,6 +190,39 @@ func parseSearchRequest(r *http.Request) *searchCall {
 	c.rest = strings.Join(segments, "/")
 	return c
 }
+
+// searchServiceIn takes the service a host name such as
+// {service}.search.windows.net names, or else the first segment of path, and
+// returns it with the rest of the path and whether the host named it.
+func searchServiceIn(host, path string) (service, rest string, inHost bool) {
+	if labels := strings.Split(host, "."); len(labels) > 3 && strings.EqualFold(labels[1], "search") {
+		return labels[0], path, true
+	}
+	service, rest, _ = strings.Cut(path, "/")
+	return service, rest, false
+}
+
+// searchServiceAt returns the search service an endpoint URL names, as the
+// data plane takes it from a request, or nil. The caller holds s.mu.
+func (s *Server) searchServiceAt(endpoint string) *resource {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil
+	}
+	name, _, _ := searchServiceIn(u.Hostname(), strings.TrimPrefix(u.EscapedPath(), "/"))
+	if name == "" {
+		return nil
+	}
+	return s.searchServiceNamed(name)
+}
+
+// isAdminKey reports whether key is one of the search service res's admin keys.
+func isAdminKey(res *resource, key string) bool {
+	return key == accessKey(res, "primary", 52) || key == accessKey(res, "secondary", 52)
+}
+
+// searchKeyRefused is what Search answers a missing or wrong api-key.
+const searchKeyRefused = "Authorization failed. The api-key is missing or invalid."
 
 func (s *Server) serveSearch(w http.ResponseWriter, r *http.Request) {
 	c := parseSearchRequest(r)
@@ -236,8 +269,8 @@ func (s *Server) admitSearch(c *searchCall) *apiError {
 	if key == "" && strings.HasPrefix(c.r.Header.Get("Authorization"), "Bearer ") {
 		return unsupported("Microsoft Entra ID tokens are not supported; send an admin key in api-key")
 	}
-	if key != accessKey(c.svc, "primary", 52) && key != accessKey(c.svc, "secondary", 52) {
-		return newError(http.StatusForbidden, "", "Authorization failed. The api-key is missing or invalid.")
+	if !isAdminKey(c.svc, key) {
+		return newError(http.StatusForbidden, "", searchKeyRefused)
 	}
 	return nil
 }

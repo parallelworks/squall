@@ -69,7 +69,9 @@
 //     delete), deleted accounts (get and purge) and model capacities (list,
 //     as [WithModelCapacities] sets them);
 //   - the Azure OpenAI data plane of Cognitive Services accounts, which
-//     [Server.OpenAI] serves: ingestion jobs (create and get);
+//     [Server.OpenAI] serves: On Your Data ingestion jobs (create and get)
+//     and their runs (get and list), which fill the search service a job
+//     names;
 //   - Microsoft.Search: search services (create or update, get and delete)
 //     and their admin keys (list);
 //   - the Azure AI Search data plane, which [Server.Search] serves: indexes,
@@ -1121,16 +1123,53 @@
 //     found, which for a missing api-version is inferred. Each call needs one
 //     of the account's keys in api-key: a missing or wrong one fails with 401
 //     and the message Azure OpenAI answers, and a Microsoft Entra ID token
-//     with 400 as not supported. An ingestion job needs kind SystemCompute,
-//     with searchServiceConnection and datasource, or UserCompute, with
-//     workspaceId, compute, target and datasource. Its connections and data
-//     source are recorded, not checked or read, and it creates nothing in the
-//     search service. A create answers 200 with the job, and one with the ID
-//     of an existing job replaces and restarts it, which is inferred. A job
-//     is running until the reads of it [WithSettleAfter] sets, or
-//     [Server.Settle], then succeeded. A get of a job that does not exist
-//     answers 404, whose code and message are inferred. Listing jobs and
-//     their runs are not served.
+//     with 400 as not supported. Azure retired On Your Data, which ingestion
+//     jobs feed, on 2026-10-14; the server models the 2024-05-01-preview
+//     [ingestion jobs] API as Microsoft documented it before then, not what
+//     Azure answers since.
+//   - An ingestion job needs kind SystemCompute, with searchServiceConnection
+//     and datasource, or UserCompute, with workspaceId, compute, target and
+//     datasource. A completionAction other than cleanUpTempAssets or
+//     keepAllAssets, an unknown member or a missing one fails with 400 and
+//     invalidPayload, the code the REST API's specification defines for a
+//     request it cannot take; the messages are inferred. A create answers 200
+//     with the job as sent and an operation-location URL naming the run it
+//     starts, as the specification's example shows. The job carries no status:
+//     its runs show their jobId, runId and status, running and then succeeded
+//     or failed, empty warnings, and, when failed, an error with a message and
+//     empty innerErrors. Their progress is not shown. A run is running until
+//     the reads of it, or of its job's runs, [WithSettleAfter] sets, or
+//     [Server.Settle]. A create with the ID of an existing job replaces it and
+//     its runs, which is inferred. A get of a job or run that does not exist
+//     answers 404 notFound, a code the specification defines; the message is
+//     inferred. Listing jobs is not served.
+//   - A SystemCompute run checks its connections when it starts if its
+//     searchServiceConnection is EndpointWithKey, naming a search service the
+//     server holds as the Search data plane takes one from a URL, and its
+//     datasource is Storage with a ConnectionString connection: the key must
+//     be one of the service's admin keys, the connection string's AccountName
+//     a storage account the server holds and its AccountKey one of that
+//     account's keys, and containerName a container in that account. A
+//     connection that fails a check fails the run at once and makes nothing,
+//     with the message the service it names answers, which is inferred;
+//     Microsoft's [On Your Data] troubleshooting lists the storage one for a
+//     failed ingestion job. A run that passes makes, in the search service, the
+//     index {jobId}-index, the data source {jobId}-datasource and the indexer
+//     {jobId}-indexer, the assets Microsoft documents an ingestion makes, and
+//     starts the indexer. When the run ends, so does the indexer's execution,
+//     and the indexer is deleted unless the job has a
+//     dataRefreshIntervalInHours, as Microsoft documents, or completionAction
+//     keepAllAssets, which is inferred from that action's description ("Will
+//     not clean up any of the intermediate assets"). The index and data source
+//     stay either way, as documented. The index's fields (id, content, title,
+//     filepath and url), the data source's type azureblob and the indexer's
+//     schedule, an interval of the job's refresh hours, are inferred. An index
+//     that already exists is kept as it is. No skillset is made and nothing
+//     is indexed. The checks and assets apply only to such jobs. Any other
+//     job, such as one whose search connection names a service the server
+//     does not hold or uses a managed identity, is recorded, not checked or
+//     read: its runs succeed and make nothing, and it is neither failed nor
+//     refused.
 //   - Every namespace is Registered in every subscription unless
 //     [WithUnregisteredProviders] names it; Azure registers only some by
 //     default, such as Microsoft.Resources and Microsoft.CostManagement but
@@ -1179,12 +1218,13 @@
 // the service in lower case, such as find/indexers/nightly; ModeFailOperation makes Indexers_Run start a run
 // that ends in transientFailure with the fault's message, and other calls
 // fail as ModeReject does. The generic reasons become an empty code, and a
-// rate limit 503. Azure OpenAI faults are named IngestionJobs_Create and
-// IngestionJobs_Get, whose resource is {subdomain}/ingestion/jobs/{jobId}
-// with the subdomain in lower case;
-// ModeFailOperation makes IngestionJobs_Create answer a job that has failed
-// with the fault's error, and the generic reasons become the HTTP status,
-// such as "503" or "429", as Azure OpenAI writes its codes. Other fault method names are the operation's Azure RBAC action, such as
+// rate limit 503. Azure OpenAI faults are named IngestionJobs_Create,
+// IngestionJobs_Get, IngestionJobRuns_Get and IngestionJobRuns_List, whose
+// resource is {subdomain}/ingestion/jobs/{jobId}, adding /runs or
+// /runs/{runId} for runs, with the subdomain in lower case;
+// ModeFailOperation makes IngestionJobs_Create start a run that fails with
+// the fault's message and makes nothing, and the generic reasons become the
+// HTTP status, such as "503" or "429", as Azure OpenAI writes its codes. Other fault method names are the operation's Azure RBAC action, such as
 // "Microsoft.Compute/virtualMachines/write",
 // "Microsoft.Compute/virtualMachines/deallocate/action" or
 // "Microsoft.Resources/subscriptions/resourceGroups/delete". A call's
@@ -1286,6 +1326,9 @@
 // in-process transport uses, ServeHTTP panics with [http.ErrAbortHandler]
 // after the call took effect; the transport should recover it and return a
 // transport error.
+//
+// [ingestion jobs]: https://learn.microsoft.com/en-us/rest/api/azureopenai/ingestion-jobs/create?view=rest-azureopenai-2024-05-01-preview
+// [On Your Data]: https://learn.microsoft.com/en-us/azure/foundry-classic/openai/concepts/use-your-data
 package arm
 
 import (

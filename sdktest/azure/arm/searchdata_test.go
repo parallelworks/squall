@@ -24,6 +24,8 @@ type rest struct {
 	version  string
 	header   http.Header
 	lastETag string
+	// answered is the last response's header.
+	answered http.Header
 }
 
 func (r *rest) do(method, path string, body any) (int, map[string]any) {
@@ -59,7 +61,7 @@ func (r *rest) do(method, path string, body any) (int, map[string]any) {
 		r.t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	r.lastETag = resp.Header.Get("ETag")
+	r.lastETag, r.answered = resp.Header.Get("ETag"), resp.Header
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		r.t.Fatal(err)

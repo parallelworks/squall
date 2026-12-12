@@ -317,13 +317,22 @@ func (s *Server) listKeys(c *call) (*reply, *apiError) {
 	}
 	keys := make([]any, 0, 2)
 	for _, name := range []string{"key1", "key2"} {
-		sum := sha256.Sum256([]byte(res.guid + "/" + name))
 		keys = append(keys, map[string]any{
-			"keyName": name, "value": base64.StdEncoding.EncodeToString(append(sum[:], sum[:]...)),
-			"permissions": "FULL", "creationTime": timestamp(res.created),
+			"keyName": name, "value": storageKey(res, name), "permissions": "FULL", "creationTime": timestamp(res.created),
 		})
 	}
 	return ok200(map[string]any{"keys": keys}), nil
+}
+
+// storageKey derives the storage account res's key called name, so it never changes.
+func storageKey(res *resource, name string) string {
+	sum := sha256.Sum256([]byte(res.guid + "/" + name))
+	return base64.StdEncoding.EncodeToString(append(sum[:], sum[:]...))
+}
+
+// isStorageKey reports whether key is one of the storage account res's keys.
+func isStorageKey(res *resource, key string) bool {
+	return key == storageKey(res, "key1") || key == storageKey(res, "key2")
 }
 
 func (s *Server) accountBody(res *resource) map[string]any {
