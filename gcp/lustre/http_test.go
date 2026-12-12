@@ -157,6 +157,153 @@ func TestOperationsCarryTheResultOrTheError(t *testing.T) {
 	}
 }
 
+func TestFaultsCanChooseTheirRPCCode(t *testing.T) {
+	for _, tc := range []struct {
+		f        fault.Fault
+		wantCode float64
+	}{
+		{fault.FailOperation(http.StatusConflict), 6},
+		{fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted), 10},
+		{fault.FailOperation(http.StatusInternalServerError), 13},
+		{fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeUnknown), 2},
+		{fault.Fault{Mode: fault.ModeFailOperation}.WithRPCCode(fault.CodeOK), 14},
+		{fault.FailOperation(http.StatusInternalServerError).WithRPCCode(17), 2},
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "lustre.projects.locations.instances.create", Fault: tc.f})
+		s := lustre.New(lustre.WithFaults(faults))
+		_, op := create(t, s, "a", body(9_000, 1000, ""))
+		if e, _ := op["error"].(map[string]any); op["done"] != true || e["code"] != tc.wantCode {
+			t.Errorf("%v: operation = %v, want error code %v", tc.f, op, tc.wantCode)
+		}
+	}
+	for _, tc := range []struct {
+		f          fault.Fault
+		wantStatus int
+		wantName   string
+	}{
+		{fault.Reject(http.StatusConflict, "aborted"), http.StatusConflict, "ALREADY_EXISTS"},
+		{fault.Reject(http.StatusConflict, "aborted").WithRPCCode(fault.CodeAborted), http.StatusConflict, "ABORTED"},
+		{fault.Reject(http.StatusInternalServerError, "backendError").WithRPCCode(fault.CodeUnknown), http.StatusInternalServerError, "UNKNOWN"},
+		{fault.FailAfter(http.StatusInternalServerError).WithRPCCode(fault.CodeDataLoss), http.StatusInternalServerError, "DATA_LOSS"},
+		{fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeAborted), http.StatusConflict, "ABORTED"},
+		{fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeOK), http.StatusServiceUnavailable, "UNAVAILABLE"},
+		{fault.Reject(http.StatusInternalServerError, "backendError").WithRPCCode(17), http.StatusInternalServerError, "UNKNOWN"},
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "lustre.projects.locations.instances.create", Fault: tc.f})
+		code, out := create(t, lustre.New(lustre.WithFaults(faults)), "a", body(9_000, 1000, ""))
+		if e, _ := out["error"].(map[string]any); code != tc.wantStatus || e["status"] != tc.wantName || e["code"] != float64(tc.wantStatus) {
+			t.Errorf("%v: create = %d %v, want %d %s", tc.f, code, out, tc.wantStatus, tc.wantName)
+		}
+	}
+}
+
+func TestVisibleAfterHidesANewInstanceForReads(t *testing.T) {
+	s := lustre.New(lustre.WithVisibleAfter(3), lustre.WithSettleAfter(1))
+	_, op := create(t, s, "a", body(9_000, 1000, ""))
+	opPath := "/v1/" + op["name"].(string)
+	if op["done"] == true {
+		t.Fatalf("create = %v, want in progress", op)
+	}
+	if code, got := do(t, s, http.MethodGet, instances+"/a", ""); code != http.StatusNotFound || got["error"].(map[string]any)["status"] != "NOT_FOUND" {
+		t.Fatalf("first get = %d %v, want 404 NOT_FOUND", code, got)
+	}
+	if _, got := do(t, s, http.MethodGet, opPath, ""); got["done"] == true {
+		t.Fatalf("operation while unseen = %v, want not done", got)
+	}
+	if _, got := do(t, s, http.MethodGet, instances, ""); got["instances"] != nil {
+		t.Errorf("list while unseen = %v, want none", got)
+	}
+	if code, out := create(t, s, "a", body(9_000, 1000, "")); code != http.StatusConflict {
+		t.Errorf("create of the same ID while unseen = %d %v, want 409", code, out)
+	}
+	for _, call := range [][2]string{{http.MethodDelete, instances + "/a"}, {http.MethodPatch, instances + "/a?updateMask=description"}} {
+		if code, _ := do(t, s, call[0], call[1], `{"description":"d"}`); code != http.StatusNotFound {
+			t.Errorf("%s while unseen = %d, want 404", call[0], code)
+		}
+	}
+	if code, _ := do(t, s, http.MethodGet, instances+"/a", ""); code != http.StatusNotFound {
+		t.Fatalf("third read = %d, want 404", code)
+	}
+	if _, got := do(t, s, http.MethodGet, instances+"/a", ""); got["state"] != "CREATING" {
+		t.Fatalf("fourth read = %v, want CREATING", got)
+	}
+	if _, got := do(t, s, http.MethodGet, instances+"/a", ""); got["state"] != "ACTIVE" {
+		t.Errorf("fifth read = %v, want ACTIVE", got)
+	}
+	if in, ok := s.LookupInstance("p", "us-central1-a", "a"); !ok || in.State != lustre.StateActive {
+		t.Errorf("LookupInstance = %+v, %v", in, ok)
+	}
+}
+
+func TestVisibleAfterUntilSettle(t *testing.T) {
+	s := lustre.New(lustre.WithVisibleAfter(-1))
+	_, op := create(t, s, "a", body(9_000, 1000, ""))
+	for range 5 {
+		do(t, s, http.MethodGet, "/v1/"+op["name"].(string), "")
+		if code, _ := do(t, s, http.MethodGet, instances+"/a", ""); code != http.StatusNotFound {
+			t.Fatalf("get before Settle = %d, want 404", code)
+		}
+	}
+	if in, ok := s.LookupInstance("p", "us-central1-a", "a"); !ok || in.State != lustre.StateCreating {
+		t.Errorf("LookupInstance while unseen = %+v, %v; want it CREATING", in, ok)
+	}
+	s.Settle()
+	if _, got := do(t, s, http.MethodGet, instances+"/a", ""); got["state"] != "ACTIVE" {
+		t.Errorf("get after Settle = %v, want ACTIVE", got)
+	}
+	if _, got := do(t, s, http.MethodGet, "/v1/"+op["name"].(string), ""); got["done"] != true {
+		t.Errorf("operation after Settle = %v, want done", got)
+	}
+}
+
+func TestAFailedCreateSkipsTheVisibilityWindow(t *testing.T) {
+	faults := fault.New().Add(fault.Rule{Method: "lustre.projects.locations.instances.create", Nth: 1, Fault: fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted)})
+	s := lustre.New(lustre.WithFaults(faults), lustre.WithVisibleAfter(2))
+	_, op := create(t, s, "a", body(9_000, 1000, ""))
+	if e, _ := op["error"].(map[string]any); op["done"] != true || e["code"] != 10.0 {
+		t.Fatalf("create = %v, want done with ABORTED at once, though the window holds a create", op)
+	}
+	if code, out := create(t, s, "a", body(9_000, 1000, "")); code != http.StatusOK || out["done"] == true {
+		t.Errorf("create again = %d %v, want a create held in the window, not 409 from the failed one", code, out)
+	}
+}
+
+func TestASecondDeleteDuringAHeldDeleteAnswers404(t *testing.T) {
+	s := lustre.New(lustre.WithSettleAfter(-1))
+	create(t, s, "a", body(9_000, 1000, ""))
+	s.Settle()
+	_, first := do(t, s, http.MethodDelete, instances+"/a", "")
+	if in, _ := s.LookupInstance("p", "us-central1-a", "a"); first["done"] == true || in.State != lustre.StateDeleting {
+		t.Fatalf("first delete = %v, instance %+v; want it held DELETING", first, in)
+	}
+	code, out := do(t, s, http.MethodDelete, instances+"/a", "")
+	if e, _ := out["error"].(map[string]any); code != http.StatusNotFound || e["status"] != "NOT_FOUND" {
+		t.Errorf("second delete = %d %v, want 404 NOT_FOUND", code, out)
+	}
+	if _, ok := s.LookupInstance("p", "us-central1-a", "a"); ok {
+		t.Error("the instance outlived the second delete")
+	}
+	if _, op := do(t, s, http.MethodGet, "/v1/"+first["name"].(string), ""); op["done"] != true || op["error"] != nil {
+		t.Errorf("first delete's operation = %v, want done", op)
+	}
+}
+
+func TestASecondDeleteCanBeScriptedAsRefused(t *testing.T) {
+	refused := fault.Reject(http.StatusBadRequest, "").WithRPCCode(fault.CodeFailedPrecondition).WithMessage("instance is being deleted")
+	faults := fault.New().Add(fault.Rule{Method: "lustre.projects.locations.instances.delete", Nth: 2, Fault: refused})
+	s := lustre.New(lustre.WithFaults(faults), lustre.WithSettleAfter(-1))
+	create(t, s, "a", body(9_000, 1000, ""))
+	s.Settle()
+	do(t, s, http.MethodDelete, instances+"/a", "")
+	code, out := do(t, s, http.MethodDelete, instances+"/a", "")
+	if e, _ := out["error"].(map[string]any); code != http.StatusBadRequest || e["status"] != "FAILED_PRECONDITION" || e["message"] != "instance is being deleted" {
+		t.Errorf("second delete = %d %v, want 400 FAILED_PRECONDITION", code, out)
+	}
+	if in, _ := s.LookupInstance("p", "us-central1-a", "a"); in.State != lustre.StateDeleting {
+		t.Errorf("instance = %+v, want still DELETING", in)
+	}
+}
+
 func TestSettleAfterHoldsChangesForReads(t *testing.T) {
 	s := lustre.New(lustre.WithSettleAfter(2))
 	_, op := create(t, s, "a", body(9_000, 1000, ""))

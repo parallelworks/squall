@@ -103,6 +103,81 @@ func TestRuleMatching(t *testing.T) {
 	}
 }
 
+func TestItemsAreDecidedOnlyByRulesNamingThem(t *testing.T) {
+	const method = "s3.DeleteObjects"
+	batch := fault.Call{Method: method, Resource: "bucket"}
+	in := fault.New().Add(
+		fault.Rule{Method: method, Nth: 2, Fault: fault.Unavailable()},
+		fault.Rule{Method: method, Resource: "bucket/key", Nth: 2, Fault: fault.Reject(http.StatusNotFound, "NoSuchVersion")},
+	).Random(1, fault.LoseResponse())
+	if _, ok := in.Decide(batch); !ok {
+		t.Fatal("the random rate skipped a call")
+	}
+	if f, ok := in.DecideItem(method, "bucket/key"); ok {
+		t.Fatalf("DecideItem = %v before the rule's second match", f)
+	}
+	if f, ok := in.DecideItem(method, "bucket/key"); !ok || f.Reason != "NoSuchVersion" {
+		t.Fatalf("DecideItem = %v, %v, want the rule naming the item", f, ok)
+	}
+	if f, ok := in.DecideItem(method, "bucket/other"); ok {
+		t.Fatalf("DecideItem = %v for an item no rule names", f)
+	}
+	if f, _ := in.Decide(batch); f.Mode != fault.ModeReject {
+		t.Fatalf("Decide = %v, want the call's second match to fire despite its items", f)
+	}
+	got := in.Injected()
+	if len(got) != 3 || got[1].Seq != 1 || got[1].Call != (fault.Call{Method: method, Resource: "bucket/key"}) || got[2].Seq != 2 {
+		t.Fatalf("Injected = %v", got)
+	}
+	var none *fault.Injector
+	if _, ok := none.DecideItem(method, "bucket/key"); ok {
+		t.Fatal("a nil injector decided an item")
+	}
+}
+
+func TestOnlyRulesForTheBatchMethodItselfDecideItems(t *testing.T) {
+	object := fault.Call{Method: "s3.DeleteObject", Resource: "bucket/key"}
+	for _, method := range []string{"", "s3.*"} {
+		in := fault.New().Add(fault.Rule{Method: method, Resource: "bucket/key", Nth: 1, Fault: fault.Unavailable()})
+		if f, ok := in.DecideItem("s3.DeleteObjects", "bucket/key"); ok {
+			t.Errorf("a rule for %q decided an item: %v", method, f)
+		}
+		if _, ok := in.Decide(object); !ok {
+			t.Errorf("a rule for %q did not fire on its first call: an item counted toward its Nth", method)
+		}
+	}
+}
+
+func TestItemRulesCountEveryNameTheyMatch(t *testing.T) {
+	const method = "s3.DeleteObjects"
+	names := []string{"bucket/key?versionId=v", "bucket/key"}
+	in := fault.New().Add(
+		fault.Rule{Method: method, Resource: names[1], Nth: 2, Fault: fault.Reject(http.StatusServiceUnavailable, "SlowDown")},
+		fault.Rule{Method: method, Resource: names[0], Times: 1, Fault: fault.Reject(http.StatusNotFound, "NoSuchVersion")},
+	)
+	var reasons []string
+	for range 3 {
+		f, _ := in.DecideItem(method, names...)
+		reasons = append(reasons, f.Reason)
+	}
+	if want := []string{"NoSuchVersion", "SlowDown", ""}; !slices.Equal(reasons, want) {
+		t.Fatalf("reasons = %q, want %q: the version's rule decides first, and the key's counts the item it lost", reasons, want)
+	}
+	if got := in.Injected(); len(got) != 2 || got[0].Call.Resource != names[0] || got[1].Call.Resource != names[1] {
+		t.Fatalf("Injected = %v", got)
+	}
+
+	in = fault.New().Add(
+		fault.Rule{Method: method, Resource: names[1], Times: 1, Fault: fault.Reject(http.StatusServiceUnavailable, "SlowDown")},
+		fault.Rule{Method: method, Resource: names[0], Times: 1, Fault: fault.Reject(http.StatusNotFound, "NoSuchVersion")},
+	)
+	first, _ := in.DecideItem(method, names...)
+	second, _ := in.DecideItem(method, names...)
+	if first.Reason != "NoSuchVersion" || second.Reason != "SlowDown" {
+		t.Fatalf("reasons = %q, %q: a rule naming the version decides before an earlier one naming the key", first.Reason, second.Reason)
+	}
+}
+
 func TestFirstFiringRuleWins(t *testing.T) {
 	in := fault.New().Add(
 		fault.Rule{Method: insert.Method, Nth: 1, Fault: fault.LoseResponse()},
@@ -165,6 +240,7 @@ func TestFaultString(t *testing.T) {
 		{fault.LoseResponse(), "lose response"},
 		{fault.Delay(2 * time.Second), "pass after 2s"},
 		{fault.FailOperation(http.StatusInternalServerError), "fail operation 500 backendError"},
+		{fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted), "fail operation 409 ABORTED backendError"},
 		{fault.Fault{Mode: 99}, "Mode(99)"},
 	} {
 		if got := tc.f.String(); got != tc.want {
@@ -182,5 +258,65 @@ func TestErrorMessage(t *testing.T) {
 	}
 	if got, want := fault.Reject(http.StatusConflict, "alreadyExists").WithMessage("taken").String(), `reject 409 alreadyExists "taken"`; got != want {
 		t.Fatalf("String = %q, want %q", got, want)
+	}
+}
+
+func TestWithRPCCode(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		f          fault.Fault
+		wantStatus int
+		wantCode   fault.RPCCode
+	}{
+		{"an operation keeps its status", fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeUnknown), http.StatusInternalServerError, fault.CodeUnknown},
+		{"a rejection keeps its status", fault.Reject(http.StatusConflict, "aborted").WithRPCCode(fault.CodeAborted), http.StatusConflict, fault.CodeAborted},
+		{"no status takes the code's", fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeAborted), http.StatusConflict, fault.CodeAborted},
+		{"no status takes UNKNOWN's", fault.Fault{Mode: fault.ModeFailOperation}.WithRPCCode(fault.CodeUnknown), http.StatusInternalServerError, fault.CodeUnknown},
+		{"OK leaves the code to the status", fault.Unavailable().WithRPCCode(fault.CodeOK), http.StatusServiceUnavailable, fault.CodeOK},
+		{"OK sets no status", fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeOK), 0, fault.CodeOK},
+		{"OK on an operation sets no status", fault.Fault{Mode: fault.ModeFailOperation}.WithRPCCode(fault.CodeOK), 0, fault.CodeOK},
+		{"an undefined code takes UNKNOWN's status", fault.Fault{Mode: fault.ModeReject}.WithRPCCode(17), http.StatusInternalServerError, 17},
+	} {
+		if tc.f.Status != tc.wantStatus || tc.f.RPCCode != tc.wantCode {
+			t.Errorf("%s: status %d code %v, want %d %v", tc.name, tc.f.Status, tc.f.RPCCode, tc.wantStatus, tc.wantCode)
+		}
+	}
+	base := fault.FailOperation(http.StatusConflict)
+	if base.WithRPCCode(fault.CodeAborted); base.RPCCode != fault.CodeOK {
+		t.Error("WithRPCCode changed the fault it was called on")
+	}
+}
+
+func TestRPCCodeNamesAndStatuses(t *testing.T) {
+	for code, want := range map[fault.RPCCode]struct {
+		name   string
+		status int
+	}{
+		fault.CodeOK:                 {"OK", http.StatusOK},
+		fault.CodeCancelled:          {"CANCELLED", 499},
+		fault.CodeUnknown:            {"UNKNOWN", http.StatusInternalServerError},
+		fault.CodeInvalidArgument:    {"INVALID_ARGUMENT", http.StatusBadRequest},
+		fault.CodeDeadlineExceeded:   {"DEADLINE_EXCEEDED", http.StatusGatewayTimeout},
+		fault.CodeNotFound:           {"NOT_FOUND", http.StatusNotFound},
+		fault.CodeAlreadyExists:      {"ALREADY_EXISTS", http.StatusConflict},
+		fault.CodePermissionDenied:   {"PERMISSION_DENIED", http.StatusForbidden},
+		fault.CodeResourceExhausted:  {"RESOURCE_EXHAUSTED", http.StatusTooManyRequests},
+		fault.CodeFailedPrecondition: {"FAILED_PRECONDITION", http.StatusBadRequest},
+		fault.CodeAborted:            {"ABORTED", http.StatusConflict},
+		fault.CodeOutOfRange:         {"OUT_OF_RANGE", http.StatusBadRequest},
+		fault.CodeUnimplemented:      {"UNIMPLEMENTED", http.StatusNotImplemented},
+		fault.CodeInternal:           {"INTERNAL", http.StatusInternalServerError},
+		fault.CodeUnavailable:        {"UNAVAILABLE", http.StatusServiceUnavailable},
+		fault.CodeDataLoss:           {"DATA_LOSS", http.StatusInternalServerError},
+		fault.CodeUnauthenticated:    {"UNAUTHENTICATED", http.StatusUnauthorized},
+		17:                           {"RPCCode(17)", http.StatusInternalServerError},
+		-1:                           {"RPCCode(-1)", http.StatusInternalServerError},
+	} {
+		if code.String() != want.name || code.HTTPStatus() != want.status {
+			t.Errorf("code %d = %s %d, want %s %d", int(code), code, code.HTTPStatus(), want.name, want.status)
+		}
+	}
+	if int(fault.CodeAborted) != 10 || int(fault.CodeUnknown) != 2 || int(fault.CodeUnauthenticated) != 16 {
+		t.Error("codes are not google.rpc.Code's numbers")
 	}
 }

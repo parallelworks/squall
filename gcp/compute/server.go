@@ -189,6 +189,12 @@
 //     region's instances when it names none. For a group's createInstances,
 //     deleteInstances, setInstanceTemplate or listManagedInstances it is the
 //     group, and for a resize request's cancel the request.
+//   - Compute Engine's operations and errors carry an HTTP status, not a
+//     google.rpc.Code, so a fault's [fault.Fault.RPCCode] is ignored: a
+//     failed operation reports its fault's Status, from which the client
+//     derives the code, as for 409 ABORTED. Give
+//     [fault.Fault.WithRPCCode] a fault without a Status to take the one
+//     Google sends the code as.
 //
 // [WithPolicy] grants the caller a set of IAM permissions and refuses a call
 // that needs one it lacks with 403 forbidden, "Required '<permission>'

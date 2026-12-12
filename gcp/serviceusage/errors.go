@@ -8,6 +8,7 @@ import (
 
 	"github.com/parallelworks/squall/fault"
 	"github.com/parallelworks/squall/internal/reason"
+	"github.com/parallelworks/squall/internal/rpccode"
 )
 
 type apiError struct {
@@ -15,8 +16,8 @@ type apiError struct {
 	Message  string
 	Reason   string
 	Metadata map[string]string
-	// rpc, when set, is the google.rpc.Code the error carries in place of the one its status maps to.
-	rpc int
+	// code, when set, is the google.rpc.Code the error carries in place of the one its status maps to.
+	code fault.RPCCode
 }
 
 func (e *apiError) Error() string { return fmt.Sprintf("%d %s", e.Status, e.Message) }
@@ -30,7 +31,7 @@ func notFound(what string) *apiError {
 }
 
 func failedPrecondition(format string, args ...any) *apiError {
-	return &apiError{Status: http.StatusBadRequest, Message: fmt.Sprintf(format, args...), rpc: codeFailedPrecondition}
+	return &apiError{Status: http.StatusBadRequest, Message: fmt.Sprintf(format, args...), code: fault.CodeFailedPrecondition}
 }
 
 func unimplemented(r *http.Request) *apiError {
@@ -64,40 +65,8 @@ func faultError(f fault.Fault) *apiError {
 		Status:  cmp.Or(f.Status, http.StatusServiceUnavailable),
 		Message: f.ErrorMessage(),
 		Reason:  reason.UpperSnake(f.Reason),
+		code:    f.RPCCode,
 	}
-}
-
-const codeFailedPrecondition = 9
-
-// rpcCodes follow Google's HTTP mapping of google.rpc.Code.
-var rpcCodes = map[int]struct {
-	code int
-	name string
-}{
-	http.StatusBadRequest:          {3, "INVALID_ARGUMENT"},
-	http.StatusUnauthorized:        {16, "UNAUTHENTICATED"},
-	http.StatusForbidden:           {7, "PERMISSION_DENIED"},
-	http.StatusNotFound:            {5, "NOT_FOUND"},
-	http.StatusConflict:            {6, "ALREADY_EXISTS"},
-	http.StatusPreconditionFailed:  {9, "FAILED_PRECONDITION"},
-	http.StatusTooManyRequests:     {8, "RESOURCE_EXHAUSTED"},
-	499:                            {1, "CANCELLED"},
-	http.StatusInternalServerError: {13, "INTERNAL"},
-	http.StatusNotImplemented:      {12, "UNIMPLEMENTED"},
-	http.StatusServiceUnavailable:  {14, "UNAVAILABLE"},
-	http.StatusGatewayTimeout:      {4, "DEADLINE_EXCEEDED"},
-}
-
-var rpcNames = map[int]string{codeFailedPrecondition: "FAILED_PRECONDITION"}
-
-func rpcCode(status int) (int, string) {
-	if c, ok := rpcCodes[status]; ok {
-		return c.code, c.name
-	}
-	if status >= 500 {
-		return 13, "INTERNAL"
-	}
-	return 2, "UNKNOWN"
 }
 
 // rpcStatus holds the HTTP status in an error response but the rpc code in an operation.
@@ -123,18 +92,13 @@ func (e *apiError) details() []*errorInfo {
 }
 
 func (e *apiError) operationStatus() *rpcStatus {
-	code, _ := rpcCode(e.Status)
-	return &rpcStatus{Code: cmp.Or(e.rpc, code), Message: e.Message, Details: e.details()}
+	return &rpcStatus{Code: int(rpccode.Of(e.Status, e.code)), Message: e.Message, Details: e.details()}
 }
 
 func writeError(w http.ResponseWriter, e *apiError) {
-	_, name := rpcCode(e.Status)
-	if e.rpc != 0 {
-		name = rpcNames[e.rpc]
-	}
 	writeJSON(w, e.Status, struct {
 		Error rpcStatus `json:"error"`
-	}{rpcStatus{Code: e.Status, Message: e.Message, Status: name, Details: e.details()}})
+	}{rpcStatus{Code: e.Status, Message: e.Message, Status: rpccode.Of(e.Status, e.code).String(), Details: e.details()}})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

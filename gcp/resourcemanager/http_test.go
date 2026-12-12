@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/squall/fault"
 	"github.com/parallelworks/squall/gcp/resourcemanager"
 )
 
@@ -109,4 +110,20 @@ func TestPutProjectRefusesConflicts(t *testing.T) {
 		}
 	}()
 	resourcemanager.New(resourcemanager.WithProject("x", 1))
+}
+
+func TestAFaultCanNameItsRPCCode(t *testing.T) {
+	for f, want := range map[fault.Fault]string{
+		fault.Reject(http.StatusConflict, "aborted"):                                                "ALREADY_EXISTS",
+		fault.Reject(http.StatusConflict, "aborted").WithRPCCode(fault.CodeAborted):                 "ABORTED",
+		fault.Reject(http.StatusInternalServerError, "backendError").WithRPCCode(fault.CodeUnknown): "UNKNOWN",
+		fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeDataLoss):         "DATA_LOSS",
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "cloudresourcemanager.projects.get", Fault: f})
+		s := resourcemanager.New(resourcemanager.WithProject("my-project", 123), resourcemanager.WithFaults(faults))
+		code, body := do(t, s, http.MethodGet, "/v3/projects/my-project", "")
+		if e := body["error"].(map[string]any); code != f.Status || e["status"] != want {
+			t.Errorf("%v: get = %d %v, want %d %s", f, code, body, f.Status, want)
+		}
+	}
 }
