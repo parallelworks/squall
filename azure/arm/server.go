@@ -153,9 +153,12 @@
 //     as Azure's examples show. A $maxpagesize that is not a positive number
 //     fails with 400 InvalidQueryParameterValue, which is inferred. Listing
 //     groups or a group's resources with $top returns at most that many, with
-//     no nextLink; Azure may page them instead. A list's skip token is a
-//     position, so a list survives creates and deletes between pages, where
-//     Azure's tokens may not. Tables page at [WithPageSize] but take no
+//     no nextLink; Azure may page them instead. A list's skip token names the
+//     last item it answered, by name, ID or a scale set VM's instance ID, and
+//     the next page starts after it, so a list survives creates and deletes
+//     between pages, where Azure's tokens may not; lists an option sets, such
+//     as resource SKUs, are not changed by calls and page by place. Tables
+//     page at [WithPageSize] but take no
 //     $maxpagesize, which their API does not define. VM extensions, Cost
 //     Management exports and Marketplace images answer one page, as their
 //     clients do not page.
@@ -476,8 +479,12 @@
 //     documents modify applying to the request at create or update time, so
 //     the write succeeds and reads show the forced value. As Microsoft
 //     documents, a field whose parent object the request leaves out is not
-//     set, so a PATCH of tags alone leaves properties as they are; a tag is
-//     set whatever the request holds. Conditions, conflict effects, aliases'
+//     set, so a PATCH of tags alone leaves properties as they are. A tag is
+//     added to or replaced in the tags the request gives, as addOrReplace
+//     does, and a PATCH that gives none, whose tags would replace all the
+//     resource's, gets the resource's tags with it, so the others stay. A
+//     field matches keys without regard to case, the first in byte order
+//     when several do, and replaces the others. Conditions, conflict effects, aliases'
 //     Modifiable checks, remediation of existing resources and the append and
 //     deny effects are not modeled. It is tested on gallery image versions'
 //     safetyProfile.blockDeletionBeforeEndOfLife and public IP addresses'
@@ -829,8 +836,11 @@
 //     does not move fail with 400. The server moves managed disks, snapshots,
 //     public IP addresses and storage accounts. A move finishes at once with
 //     204, or with [WithSettleAfter] answers 202 with a Location URL under
-//     operationresults, as Azure does; validating changes nothing. Its
-//     operation fails with 409 ResourceMoveProviderValidationFailed, as Azure
+//     operationresults, as Azure does; validating changes nothing and holds
+//     neither group, so a validation whose source or target group is gone, or
+//     being deleted, when it completes ends in 400 ResourceGroupNotFound or
+//     409 ResourceGroupBeingDeleted; all three are inferred. Its operation
+//     fails with 409 ResourceMoveProviderValidationFailed, as Azure
 //     answers, whose details are MoveResourcesNotFound for resources that are
 //     not in the source group, Conflict for a name the target group holds
 //     (inferred), or MissingMoveDependentResources for each type whose
@@ -846,15 +856,21 @@
 //     and the message Azure answers. A moved resource keeps its properties
 //     and what it holds, such as a storage account's shares and containers,
 //     under its new ID, and references to it from the server's other
-//     resources, such as a private endpoint's connection, follow it, which is
-//     inferred: Microsoft warns that such references may need to be set
-//     again. A group of another subscription the server holds can be the
-//     target.
+//     resources follow it: in their bodies, such as a private endpoint's
+//     connection, in scale set VMs' data disks, in Cost Management exports'
+//     destinations and in groups' managedBy. That is inferred: Microsoft warns
+//     that such references may need to be set again. Data plane definitions,
+//     such as a search data source's connection string or an ingestion job,
+//     keep what they were given. IDs are compared segment by segment, so
+//     group names in any script move. A group of another subscription the
+//     server holds can be the target.
 //   - The caller's effective permissions (Microsoft.Authorization/permissions)
 //     answer the entries [WithPermissions] sets, one for each role assignment,
-//     or else one made from [WithPolicy]'s grants: the grants that cover a
-//     blob data action the server checks among its dataActions, and the
-//     others among its actions, so a grant of * is in both; without a policy,
+//     or else one made from [WithPolicy]'s grants: those under the blob data
+//     actions' prefix, Microsoft.Storage/storageAccounts/blobServices/containers/blobs/,
+//     or that cover a blob data action the server checks, among its
+//     dataActions, and those not under that prefix among its actions, so *
+//     and Microsoft.Storage/* are in both; without a policy,
 //     one entry whose actions and dataActions are *, as the server allows
 //     everything. notActions and notDataActions are empty unless set, and the
 //     2022-04-01 API's entries have no condition. The answer is the same at
