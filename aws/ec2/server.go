@@ -16,19 +16,21 @@
 // TerminateInstances, ModifyInstanceAttribute for the instance type and
 // DeleteOnTermination of attached volumes), images
 // (DescribeImages, RegisterImage, DeregisterImage), instance types
-// (DescribeInstanceTypes), EBS volumes (CreateVolume, DescribeVolumes,
-// DeleteVolume, AttachVolume, DetachVolume), EBS snapshots (CreateSnapshot,
-// CopySnapshot, DescribeSnapshots, DeleteSnapshot), placement groups (CreatePlacementGroup, DescribePlacementGroups,
+// (DescribeInstanceTypes), EBS volumes (CreateVolume, CopyVolumes,
+// DescribeVolumes, DeleteVolume, AttachVolume, DetachVolume), EBS snapshots
+// (CreateSnapshot, CopySnapshot, DescribeSnapshots, DeleteSnapshot), placement
+// groups (CreatePlacementGroup, DescribePlacementGroups,
 // DeletePlacementGroup), VPC networking (see below) and tags (CreateTags,
-// DeleteTags), with the real API's error codes. Other actions answer 404 with
-// the code InvalidAction. Where it differs from EC2:
+// DeleteTags, DescribeTags), with the real API's error codes. Other actions
+// answer 404 with the code InvalidAction. Where it differs from EC2:
 //
 //   - Signatures are not checked. The region comes from the credential scope
 //     of the SigV4 Authorization header (or the X-Amz-Credential query
 //     parameter), and each region keeps its own resources. There is one
 //     account: the server keeps no owner IDs.
 //   - Key pair names are not validated, nor are security group IDs outside
-//     subnets the server holds, and there is no default VPC. A subnet ID the
+//     subnets the server holds. There is no default VPC unless
+//     [WithDefaultVPC] gives a region one. A subnet ID the
 //     server does not hold is accepted where an interface or instance names
 //     one, so code that never creates a VPC keeps working: such an interface
 //     reports no VPC ID, and its availability zone is the region with "a"
@@ -53,38 +55,54 @@
 //     with InvalidInstanceID unless the instance is running or stopped; with
 //     a NetworkInterfaceId it fails with IncorrectInstanceState while the
 //     interface's instance is pending.
-//   - A CreateNetworkInterface, RunInstances or CreateVolume that repeats a
-//     ClientToken in the same region with the same parameters gets what the
-//     first call created without taking effect again: the interface or volume
-//     as first created, or the reservation's instances as they are now. With
-//     other parameters it fails with IdempotentParameterMismatch. The server
-//     keeps the last 10,000 tokens.
+//   - A CreateNetworkInterface, RunInstances, CreateVolume or CopyVolumes
+//     that repeats a ClientToken in the same region with the same parameters
+//     gets what the first call created without taking effect again: the
+//     interface or volume as first created, or the reservation's instances as
+//     they are now. With other parameters it fails with
+//     IdempotentParameterMismatch. The server keeps the last 10,000 tokens.
 //   - Filter values take the * and ? wildcards. A filter name the server does
 //     not support, like any parameter it does not support, is rejected with
 //     400 rather than ignored.
 //
 // Instances:
 //
-//   - There is no default VPC: RunInstances needs a SubnetId or one network
-//     interface at device index 0, either new or an existing available one,
-//     and fails with VPCIdNotSpecified without. Instances are EBS-backed HVM
-//     instances with one network interface; launch templates, spot options,
-//     instance profiles and the like are rejected as unknown parameters.
+//   - RunInstances needs a SubnetId or a network interface at device index 0
+//     on network card 0, either new or an existing available one. Without
+//     either it launches into the default subnet of its Placement zone, or of
+//     the region's first zone, as EC2 does, and fails with VPCIdNotSpecified
+//     in a region with no default VPC and with MissingInput when the default
+//     VPC has no default subnet there. Instances are EBS-backed HVM
+//     instances; launch templates, spot options, instance profiles and the
+//     like are rejected as unknown parameters.
 //   - RunInstances records MetadataOptions, PrivateDnsNameOptions and
 //     CpuOptions, with EC2's defaults for what it leaves out, and
 //     DescribeInstances returns them. A resource-name hostname type makes the
 //     private DNS name the instance ID's. The primary interface's
 //     InterfaceType may be "interface" or "efa", or with an existing interface
-//     only that interface's type, and its NetworkCardIndex only 0, which
-//     counts as the same launch as leaving it out. Metadata options read
-//     pending until the instance first settles. EFA and AMD SEV-SNP are not
-//     checked against the instance type.
+//     only that interface's type, and leaving out its NetworkCardIndex counts
+//     as the same launch as 0. Metadata options read pending until the
+//     instance first settles. AMD SEV-SNP is not checked against the
+//     instance type.
 //     CpuOptions needs both CoreCount and ThreadsPerCore or neither, and
 //     takes up to the type's default cores and threads per core, which
 //     DescribeInstanceTypes reports. Any core count from 1 up to the default
 //     is accepted, where EC2 accepts only the counts it lists for each type.
 //     A type change resets the core count and threads to the new type's
 //     defaults.
+//   - A launch with a new primary interface may create more interfaces, of
+//     type "interface", "efa" or "efa-only", at other device indexes and on
+//     other network cards, as an EFA launch does; an efa-only interface has
+//     no IP address. They take the primary's subnet unless they name one in
+//     its zone, and DescribeInstances lists them with their card and device
+//     indexes. They are checked against the instance type's network cards,
+//     which DescribeInstanceTypes reports as its NetworkInfo: a card the type
+//     lacks fails with InvalidParameterValue, more interfaces than a card
+//     takes with AttachmentLimitExceeded, and EFA on a type without it, or
+//     more EFA interfaces than it takes, with InvalidParameterCombination.
+//     [InstanceType.NetworkCards] and [InstanceType.EFASupported] set these;
+//     a built-in type has one card and no EFA. A launch with several
+//     interfaces cannot ask for a public IP address, as in EC2.
 //   - ModifyInstanceAttribute changes one attribute per call: the instance
 //     type, only while the instance is stopped, or the DeleteOnTermination
 //     of volumes attached to it, in any state, which defaults to true when a
@@ -105,16 +123,20 @@
 //     Describes are consistent at once; EC2's are eventually consistent.
 //   - A terminated instance stays visible, as in EC2, until
 //     [Server.ForgetInstance] removes it. On termination it releases its
-//     interface and volumes and deletes those marked to delete on
-//     termination: a new interface and the image's volumes by default, an
+//     interfaces and volumes and deletes those marked to delete on
+//     termination: new interfaces and the image's volumes by default, an
 //     existing interface not.
-//   - An instance launched with AssociatePublicIpAddress gets a public IP
-//     address, released while it is stopped or has an Elastic IP address and
-//     assigned again when it starts or the Elastic IP is disassociated.
+//   - An instance launched with AssociatePublicIpAddress, or with a new
+//     primary interface that leaves it out in a subnet that maps public IP
+//     addresses on launch, gets a public IP address, released while it is
+//     stopped or has an Elastic IP address and assigned again when it starts
+//     or the Elastic IP is disassociated.
 //   - DescribeImages lists only registered images. ExecutableBy is not
 //     supported; the owner "self" matches images with no OwnerID, and other
 //     owners match the OwnerID or OwnerAlias. Unknown image IDs fail with
-//     InvalidAMIID.NotFound.
+//     InvalidAMIID.NotFound. An image [Server.PutImage] stores with
+//     [Image.NoRootDeviceName] has no root device name, which DescribeImages
+//     then leaves out.
 //   - RegisterImage registers an EBS-backed HVM image of the caller's own
 //     from snapshots the server holds: its root device needs a mapping with a
 //     snapshot ID. The snapshot's state is not checked, and an image is
@@ -123,17 +145,29 @@
 //     and leaves its snapshots.
 //   - Volumes go from creating to available, and attachments from attaching
 //     to attached and from detaching to detached, the same way instances
-//     move. Snapshots go from pending to completed the same way, as
-//     DescribeSnapshots sees them, and record the volume's size and
-//     encryption, not its data. A volume from a snapshot the server holds is
-//     the snapshot's size unless set; any other snapshot ID is recorded, not
-//     read, and a volume from it without a size is 8 GiB. Volumes, snapshots
-//     and placement groups are deleted at once rather than passing through a
-//     deleting state. DeleteSnapshot fails with InvalidSnapshot.InUse while a
+//     move. DeleteVolume takes an available volume or one in error, which go
+//     from deleting to deleted the same way; a volume terminating deletes is
+//     deleted at once. A deleted volume stays visible to DescribeVolumes,
+//     whether it names the volume or not, until [Server.ForgetVolume]
+//     removes it, where EC2 drops it after a while; other calls answer
+//     InvalidVolume.NotFound for it. Snapshots go from pending to completed
+//     the same way, as DescribeSnapshots sees them, and record the volume's
+//     size and encryption, not its data. A volume from a snapshot the server
+//     holds is the snapshot's size unless set; any other snapshot ID is
+//     recorded, not read, and a volume from it without a size is 8 GiB.
+//     Snapshots and placement groups are deleted at once rather than passing
+//     through a deleting state. DeleteSnapshot fails with InvalidSnapshot.InUse while a
 //     registered image maps the snapshot. Every snapshot is the caller's own:
 //     DescribeSnapshots with an owner other than "self" lists none, and
 //     snapshots report no owner ID. CreatePlacementGroup needs a GroupName
 //     and a Strategy, which EC2 makes optional.
+//   - CopyVolumes copies an available or in-use volume into a new volume in
+//     its zone that starts creating, with SourceVolumeId set, the source's
+//     size unless a larger Size is given, gp2 unless a VolumeType is given,
+//     and encryption if the source has it or Encrypted is set. KmsKeyId is
+//     accepted and ignored, and MultiAttachEnabled is not supported.
+//     [Server.PutVolume] sets up a volume that is not attached, such as a
+//     copy, by SourceVolumeID, or one in error.
 //   - CopySnapshot, called in the destination region, copies a completed
 //     snapshot from SourceRegion, which may be the same region, into a new
 //     snapshot that starts pending and completes as a new snapshot does. It
@@ -149,13 +183,21 @@
 //   - CreateTags and DeleteTags work on instances, volumes, snapshots,
 //     images, placement groups (by group ID), network interfaces, Elastic
 //     IP addresses and the VPC resources below, and change nothing unless
-//     every resource exists.
+//     every resource exists. Callers can neither set nor remove a tag whose
+//     key starts with the reserved "aws:" (InvalidParameterValue), DeleteTags
+//     with no tags removes every other tag, and reserved tags do not count
+//     toward the limit of 50. Only [Server.PutSnapshot] sets them, as AWS
+//     Backup and Data Lifecycle Manager do. DescribeTags lists the tags of
+//     all those resources with the key, value, resource-id, resource-type and
+//     tag:<key> filters, the last matching every tag of a resource that has
+//     that tag.
 //
 // VPC networking:
 //
-//   - It covers VPCs (CreateVpc, DescribeVpcs, ModifyVpcAttribute and
-//     DescribeVpcAttribute for enableDnsSupport and enableDnsHostnames,
-//     DeleteVpc), subnets (CreateSubnet, DescribeSubnets, DeleteSubnet),
+//   - It covers VPCs (CreateVpc, CreateDefaultVpc, DescribeVpcs,
+//     ModifyVpcAttribute and DescribeVpcAttribute for enableDnsSupport and
+//     enableDnsHostnames, DeleteVpc), subnets (CreateSubnet, DescribeSubnets,
+//     ModifySubnetAttribute, DeleteSubnet),
 //     availability zones (DescribeAvailabilityZones), internet gateways
 //     (CreateInternetGateway, AttachInternetGateway, DetachInternetGateway,
 //     DescribeInternetGateways, DeleteInternetGateway), NAT gateways
@@ -179,6 +221,17 @@
 //     route and a security group named "default", both deleted with it, and
 //     the region's default DHCP options set, which the server creates with
 //     the region's first VPC.
+//   - [WithDefaultVPC] gives regions the default VPC an AWS account has, and
+//     CreateDefaultVpc makes one (DefaultVpcAlreadyExists while there is
+//     one). DescribeVpcs reports it as IsDefault and its default subnets as
+//     DefaultForAz, which the is-default (or isDefault) and default-for-az
+//     (or defaultForAz) filters match. DeleteVpc deletes it once its subnets
+//     and internet gateway are gone, as EC2 allows, and leaves the region
+//     without one.
+//   - ModifySubnetAttribute sets MapPublicIpOnLaunch, one attribute per call
+//     (else InvalidParameterCombination). AssignIpv6AddressOnCreation can only
+//     be set to false, since subnets have no IPv6 CIDR block; the other
+//     attributes are rejected as unknown parameters.
 //   - The default security group allows all traffic from its own members and
 //     all outbound traffic, and DeleteSecurityGroup refuses it with
 //     CannotDelete. A new group starts with the rule that allows all outbound
@@ -190,9 +243,14 @@
 //     InvalidPermission.Duplicate, and revoking one the group lacks with
 //     InvalidPermission.NotFound, as in a nondefault VPC. Prefix lists, the
 //     flat CidrIp and SourceSecurityGroupName parameters, and rule tags are
-//     not supported. With no default VPC, a GroupName stands in for a GroupId
-//     only in DescribeSecurityGroups, where it matches groups of that name in
-//     any VPC; CreateSecurityGroup without a VpcId and other calls with a
+//     not supported. In a region with a default VPC, CreateSecurityGroup
+//     without a VpcId creates the group there, and a GroupName stands in for
+//     a GroupId in DescribeSecurityGroups, AuthorizeSecurityGroupIngress,
+//     RevokeSecurityGroupIngress and DeleteSecurityGroup, and as a
+//     SecurityGroup in RunInstances, matching only groups in the default VPC
+//     (else InvalidGroup.NotFound). With no default VPC, a GroupName stands
+//     in only in DescribeSecurityGroups, where it matches groups of that name
+//     in any VPC; CreateSecurityGroup without a VpcId and other calls with a
 //     GroupName fail with VPCIdNotSpecified.
 //   - A region has the zones [WithAvailabilityZones] sets, or by default the
 //     region with "a", "b" and "c" appended. Zone IDs are numbered in that
@@ -240,10 +298,14 @@
 // that takes several; a create call names the resource it creates (the first
 // instance, for RunInstances), placement group calls name the group by name,
 // AssociateRouteTable and CreateRoute name the route table, AssociateDhcpOptions
-// names the options set, security group rule calls name the group, and a describe call names the collection, such as
-// "us-east-1/addresses" or "us-east-1/nat-gateways".
-// EC2 has no long-running operations, so [fault.ModeFailOperation] fails a
-// call as [fault.ModeReject] does. A fault's
+// names the options set, security group rule calls name the group (by name,
+// when they give a GroupName), and a describe call names the collection, such as
+// "us-east-1/addresses", "us-east-1/nat-gateways" or "us-east-1/tags".
+// A [fault.ModeFailOperation] fault fails a call as [fault.ModeReject] does,
+// except for CreateVolume, CopyVolumes, CreateSnapshot and CopySnapshot,
+// whose volume or snapshot completes after the call: the call succeeds, and
+// the volume or snapshot settles in the error state, a snapshot with the
+// fault's message as its StateMessage. A fault's
 // Reason is the error code, except that the fault package's generic reasons
 // become InternalError, Unavailable (for 503) and RequestLimitExceeded. A call
 // a fault rejects has no effect, so a rejected describe does not move an
