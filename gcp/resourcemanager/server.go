@@ -47,7 +47,8 @@
 // "cloudresourcemanager.projects.get". A call's resource is the project as
 // the request names it, such as "projects/my-project" or "projects/123".
 // [fault.FailOperation] fails a call as [fault.Reject] does, since none of
-// these methods starts an operation.
+// these methods starts an operation. [fault.Fault.WithRPCCode] names the
+// code an injected error gives as its status.
 //
 // [WithPolicy] grants the caller a set of IAM permissions and refuses a call
 // that needs one it lacks with 403 PERMISSION_DENIED, before any fault:

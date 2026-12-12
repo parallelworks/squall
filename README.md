@@ -20,21 +20,22 @@ failure replays from its seed.
 
 | Package | What it does |
 | --- | --- |
-| [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. |
+| [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. On the Google stand-ins that report a `google.rpc.Code` (Managed Lustre, Service Networking, Service Usage, Resource Manager and BigQuery) a fault can choose the code it ends with, such as `ABORTED` or `UNKNOWN`, which an HTTP status alone cannot name. |
 | [`access`](https://pkg.go.dev/github.com/parallelworks/squall/access) | Grants a set of permissions (Google Cloud IAM permissions, AWS IAM actions, Azure RBAC actions or OpenStack policy rules) and refuses calls that need one it lacks, with the error the cloud answers, including those a request's fields add and Azure's linked checks. Reports which permissions were needed but missing and which were granted but never used. |
 | [`aws/cur`](https://pkg.go.dev/github.com/parallelworks/squall/aws/cur) | AWS Cost and Usage Reports: report definitions (put with the API's field rules, a per-account limit and a check that the S3 bucket's policy allows report delivery, describe with pages, delete). |
 | [`aws/ec2`](https://pkg.go.dev/github.com/parallelworks/squall/aws/ec2) | Amazon EC2: instances (run with client tokens, describe with filters and pages, start, stop, terminate, change type or which attached volumes terminating deletes), images (describe, register from snapshots, deregister), instance types, EBS volumes (create, describe, attach, detach, delete), EBS snapshots (create, copy across regions, describe with filters and pages, delete), placement groups, tags, Elastic IP addresses (allocate, describe, release, associate with an interface or instance, disassociate), network interfaces (create with client tokens, describe, delete), and VPC networking: VPCs and their DNS attributes, subnets, availability zones, internet gateways (create, attach, detach, delete), NAT gateways on Elastic IP addresses, route tables with their routes and subnet associations, DHCP options, security groups (create, describe groups and rules with filters and pages, authorize and revoke ingress and egress rules, delete) with each VPC's default group, and VPC attachments to transit gateways the test sets up, refusing deletes with dependencies as EC2 does. |
 | [`aws/route53`](https://pkg.go.dev/github.com/parallelworks/squall/aws/route53) | Amazon Route 53: public and private hosted zones (create with caller references, get, list and list by name with pages, delete), public zones' delegation sets, private zones' VPC associations, tags, and record sets (change in atomic batches with CREATE, UPSERT and DELETE, list with pages), and changes (get). |
-| [`aws/s3`](https://pkg.go.dev/github.com/parallelworks/squall/aws/s3) | Amazon S3: general purpose buckets (create, head, list with pages and filters, delete), their tags, versioning, policy, CORS rules and request payment, objects (put, delete one or many, list with pages, prefixes and delimiters, list versions and delete markers), multipart uploads (create, upload parts, complete with S3's part checks, abort, list uploads and parts with pages), and Object Lock: bucket configuration with default retention, per-version GOVERNANCE and COMPLIANCE retention and legal holds that refuse deletes of a locked version, with governance bypass, on the server's clock. |
+| [`aws/s3`](https://pkg.go.dev/github.com/parallelworks/squall/aws/s3) | Amazon S3: general purpose buckets (create, head, list with pages and filters, delete), their tags, versioning, policy, CORS rules and request payment, other accounts' buckets, whose policies may grant reads such as `HeadBucket`, objects (put, delete one or many, with per-key errors a fault can script, list with pages, prefixes and delimiters, list versions and delete markers), multipart uploads (create, upload parts, complete with S3's part checks, abort, list uploads and parts with pages), and Object Lock: bucket configuration with default retention, per-version GOVERNANCE and COMPLIANCE retention and legal holds that refuse deletes of a locked version, with governance bypass, on the server's clock. |
 | [`azure/arm`](https://pkg.go.dev/github.com/parallelworks/squall/azure/arm) | Azure Resource Manager: resource groups (get, create or update, list with tag filters, list the resources in one, delete with everything in them that nothing outside uses, and validate and move resources between them), tags at a group's or resource's scope, virtual machines (create or update, get, list in a group or a subscription, instance view, deallocate, start, delete) and their extensions (create or update, get, list, delete), Uniform scale sets (create or update, update, get, list, delete, delete instances) and their VMs (list, get, and update with their data disks), managed disks (VM OS disks included) and snapshots, with cross-region incremental snapshot copies whose completionPercent climbs to 100, Azure Compute Gallery galleries, image definitions and image versions with their replication status and deletion blocked before end of life, Marketplace VM images (publishers, offers, SKUs and versions), virtual networks and their subnets, NAT gateways, public load balancers with backend pools and outbound rules, network security groups, network interfaces and public IP addresses, private endpoints checked against their target and group ID with the network interface each makes, the IP configurations of scale set VMs, private DNS zones, virtual network links and A record sets, resource provider registration, storage accounts with their blob containers (soft-deleted ones listed, legal holds and immutability policies that block deletes), file shares with usage stats, snapshots and soft delete, queues and tables, Azure NetApp Files accounts, capacity pools, volumes, volume snapshots, caches, backup vaults with their backups, backup policies, snapshot policies and volume groups, the Blob service's data plane (containers, and block blobs put, listed with versions, snapshots, soft-deleted and uncommitted blobs, and deleted) with RBAC data actions and account network rules, Cost Management exports at a subscription's scope, Log Analytics workspaces (create or update, recover, get, list, delete with soft deletion) and the default workspace Application Insights makes for a component that names none, Cognitive Services deployments with partner model attestations, the caller's effective permissions at a subscription's, group's or resource's scope, Azure Policy modify assignments that force a property on every write of a type, lists that page as Azure pages them, with `$maxpagesize` and a configurable page size, and long-running operations to poll. |
 | [`azure/graph`](https://pkg.go.dev/github.com/parallelworks/squall/azure/graph) | Microsoft Graph: the organization (list), a directory's domains (list) and users (create with Microsoft Entra's name and password rules, get by ID or user principal name, delete, permanently delete once deleted), with application permissions checked as Graph documents them. |
 | [`gcp/bigquery`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/bigquery) | BigQuery: datasets (insert with the API's ID and label rules, get, list with pages, patch friendly name, description and labels with etag checks, delete refusing a dataset that holds tables unless `deleteContents`), optionally refused in a project where a `gcp/serviceusage` server has not enabled the API. |
 | [`gcp/compute`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/compute) | Compute Engine: instances (bulkInsert, insert, get, list, aggregatedList, delete, stop, start, setLabels, setMachineType, addAccessConfig, attachDisk, detachDisk), disks (get, list, aggregatedList, insert, delete), snapshots (insert, get, list, delete), zones, regional addresses (get, list, insert, delete, setLabels) that are `RESERVING` while their insert runs, resource policies, instance templates, routes, custom mode VPC networks with their default route, subnetworks with secondary ranges, routers with Cloud NAT (insert, get, patch, delete, list, aggregatedList), firewalls, global addresses, likewise, including ranges for private services access, and zone, region and global operations (get, wait). |
+| [`gcp/iam`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/iam) | IAM: service accounts (create with the API's account ID rules, get by email or unique ID under their project or `projects/-`, list with pages, delete, undelete within 30 days, enable, disable) and their keys (get, list by key type, delete), seeded by the test, in projects seeded by the test or held by a `gcp/resourcemanager` server. |
 | [`gcp/lustre`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/lustre) | Managed Lustre: instances (create with the API's capacity, tier, ID, filesystem, root squash and maintenance rules, get, list with filters on name, state, filesystem, network, description and labels, patch labels, description, gkeSupportEnabled and capacity, delete) and their long-running operations (get, list, delete, cancel). |
 | [`gcp/resourcemanager`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/resourcemanager) | Cloud Resource Manager: projects (get by ID or number, getIamPolicy, setIamPolicy with etag checks, testIamPermissions answered from the server's access policy), seeded by the test. |
 | [`gcp/servicenetworking`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/servicenetworking) | Service Networking: private service connections (create, list by network, patch with force, deleteConnection), checked against a `gcp/compute` server's networks and allocated ranges and peering the network there, and their long-running operations (get). |
 | [`gcp/serviceusage`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/serviceusage) | Service Usage: services (enable, disable, get, list by state) in projects seeded by the test and named by number or ID, and their long-running operations (get). |
-| [`gcp/storage`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/storage) | Cloud Storage: buckets (insert, get, list, patch labels, versioning, CORS, retention policies, soft delete policies, Requester Pays and uniform bucket-level access, lock a retention policy, delete with soft delete, list and restore soft-deleted ones), managed folders (insert, get, list with prefixes and pages, delete, empty unless allowNonEmpty) and objects (multipart and media uploads, get, patch and update metadata, temporary, event-based and default holds, object retention, list with versions or soft-deleted generations, delete by generation, restore). |
+| [`gcp/storage`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/storage) | Cloud Storage: buckets (insert, get, list, patch labels, versioning, CORS, retention policies, soft delete policies, Requester Pays and uniform bucket-level access, lock a retention policy, delete with soft delete, list and restore soft-deleted ones, IAM policies with the project's default bindings, set with etag checks and testIamPermissions), managed folders (insert, get, list with prefixes and pages, delete, empty unless allowNonEmpty) and objects (multipart and media uploads, get, patch and update metadata, temporary, event-based and default holds, object retention, list with versions or soft-deleted generations, delete by generation, restore). |
 | [`openstack/compute`](https://pkg.go.dev/github.com/parallelworks/squall/openstack/compute) | OpenStack Compute (Nova v2.1, microversions 2.1 to 2.96): servers (create with Nova's checks of flavors, images, networks, ports, fixed IPs and quotas, get, list with filters and pages, delete, start, stop) that build, end in `ERROR` with a fault, and attach to ports on an `openstack/network` server, and flavors (get, list with filters and pages). |
 | [`openstack/identity`](https://pkg.go.dev/github.com/parallelworks/squall/openstack/identity) | OpenStack Identity (Keystone v3): password tokens scoped to a project by ID or by name and domain, with a catalog of the endpoints the test adds, that expire on the server's clock or are revoked to make a client authenticate again; token validation and revocation; and regions (list, get). The compute and network stand-ins accept only the tokens it issued. |
 | [`openstack/network`](https://pkg.go.dev/github.com/parallelworks/squall/openstack/network) | OpenStack Networking (Neutron v2.0): networks, including shared and external ones, IPv4 subnets with Neutron's checks of CIDRs, gateways and allocation pools, ports with fixed IPs allocated from them, and floating IPs from external networks (associate, disassociate), with create, get, list with filters, sorting and pages, and delete, per-project visibility and quotas, and refused deletes of networks and subnets still in use. Deleting a port or its server leaves its floating IPs allocated, as Neutron does. |
@@ -74,6 +75,27 @@ for seed := range uint64(100) {
 	// and on failure report the seed and faults.Injected().
 }
 ```
+
+Managed Lustre, Service Networking, Service Usage, Resource Manager and
+BigQuery report a failure's `google.rpc.Code` by Google's mapping of its HTTP
+status, so a failed operation with 409 ends `ALREADY_EXISTS` and one with 500
+ends `INTERNAL`. `WithRPCCode` chooses another code, such as `ABORTED`, which
+Google also sends as 409, or `UNKNOWN`, also sent as 500:
+
+```go
+faults := fault.New().Add(fault.Rule{
+	Method: "lustre.projects.locations.instances.create",
+	Fault:  fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted),
+})
+// The create's operation ends with error.code 10, which Wait returns as codes.Aborted.
+```
+
+A rejected call names the chosen code as its error's status, though the REST
+clients derive a rejected call's code from its HTTP status. A code
+`google.rpc.Code` does not define is reported as `UNKNOWN`. Compute Engine and
+Cloud Storage carry no `google.rpc.Code`, so they ignore the chosen one; their
+clients derive a code from the HTTP status alone, so a 409 reaches them as
+`ABORTED`.
 
 To check that a list of required permissions is exact, grant only it and see
 what the code under test needed:
@@ -171,6 +193,22 @@ For Cloud Resource Manager:
   project's own policy, so a test can check code that tests its own
   permissions before acting.
 
+For IAM:
+
+- Projects are seeded with `WithProject` or `PutProject`, or come from a
+  `gcp/resourcemanager` server through `WithResourceManager`. A project the
+  server does not hold answers 403 `PERMISSION_DENIED`.
+- Accounts are named by email or unique ID, under their project or
+  `projects/-`. An account the server does not hold answers 404 `NOT_FOUND`
+  under its project and 403 `PERMISSION_DENIED` under `projects/-`, as the API
+  documents. A create checks the account ID as the API does, and an ID in use
+  answers 409 `ALREADY_EXISTS`.
+- A deleted account can be undeleted by unique ID for 30 days by the server's
+  clock. Disabling an account only sets its `disabled` field.
+- Accounts have only the keys a test seeds with `PutKey`, and the server keeps
+  no key material, so keys cannot be created and `keys.get` returns no public
+  key.
+
 For BigQuery:
 
 - Point the client at `srv.URL + "/bigquery/v2/"`.
@@ -216,6 +254,27 @@ For Managed Lustre:
   more reads of it or its operation, or until the test calls `Settle`. The v1
   API has no `FAILED` state: a failed create ends its operation in an error and
   leaves no instance.
+- `WithVisibleAfter(n)` keeps a new instance out of sight before that, as
+  Managed Lustre can until its control plane registers it: for `n` gets of it
+  or reads of its operation, or until `Settle`, a get answers 404 `NOT_FOUND`,
+  a list leaves it out, and a patch or delete answers 404, while its operation
+  is not done. Lists, patches and deletes do not count as reads, so a caller
+  that only lists sees the instance only once gets, operation reads or
+  `Settle` reveal it. A create of the same ID meanwhile answers 409
+  `ALREADY_EXISTS`, as AIP-133 directs; Managed Lustre does not document the
+  window, so that answer is inferred.
+- A delete of an instance already being deleted finishes that delete and
+  answers 404. Managed Lustre does not document its answer, which may be 400
+  `FAILED_PRECONDITION`; a test can script that for the second delete:
+
+  ```go
+  fault.Rule{
+  	Method: "lustre.projects.locations.instances.delete",
+  	Nth:    2,
+  	Fault: fault.Reject(http.StatusBadRequest, "").
+  		WithRPCCode(fault.CodeFailedPrecondition).WithMessage("instance is being deleted"),
+  }
+  ```
 - Instance IDs, filesystem names, networks, labels and root squash options are
   checked as the API documents them, and `capacityGib` against its throughput
   tier's minimum, maximum and step, the step growing above the tier's
@@ -350,8 +409,13 @@ For Amazon S3:
   `PermanentRedirect` and `x-amz-bucket-region`, as S3 answers it.
 - There is one account. `PutForeignBucket` holds a name for another one, so
   creating it fails with `BucketAlreadyExists` and calls on it with
-  `AccessDenied` (403 for `HeadBucket`). Creating an owned bucket again
-  succeeds in us-east-1 and fails with `BucketAlreadyOwnedByYou` elsewhere.
+  `AccessDenied` (403 for `HeadBucket`), even calls the stand-in does not
+  implement, such as `GetObject`. Given the read actions that bucket's policy
+  grants, such as `s3:ListBucket`, the calls needing only them read it as an
+  empty bucket, so `HeadBucket` answers 200 with its region while
+  `ListBuckets`, which lists only the account's own buckets, never shows it.
+  Creating an owned bucket again succeeds in us-east-1 and fails with
+  `BucketAlreadyOwnedByYou` elsewhere.
 - `ListBuckets` with any parameter pages (10,000 buckets by default) and
   reports each bucket's region, as S3 does; with none it lists every bucket
   without regions. `ListObjectsV2` lists each key whose newest version is
@@ -386,6 +450,16 @@ For Amazon S3:
 - A fault rule's `Resource` is the bucket name, or `bucket/key` for an object
   call. A lost `HeadBucket` breaks off inside its status line, since a sent
   header would read as an answer.
+- `DeleteObjects` answers in one response, so a rule with no `Resource` fails
+  or loses it whole. A rule for `s3.DeleteObjects` itself, not `s3.*`, whose
+  `Resource` names one key, as `bucket/key`, or one version, as
+  `bucket/key?versionId=…`, fails that key alone: its
+  result is an `Error` with the fault's reason as its code, any code such as
+  `SlowDown` or `NoSuchVersion`, and the other keys are deleted. The failed
+  key is kept, except that `FailAfter` deletes it before reporting the error,
+  as S3 can for a delete that took effect. A well-formed version ID that
+  names no version deletes successfully, as in S3, so a per-key
+  `NoSuchVersion` for a well-formed ID comes only from a fault.
 
 For Amazon Route 53:
 
@@ -441,20 +515,33 @@ For Cloud Storage:
   match. With versioning on, overwrites and deletes keep the old generation as
   noncurrent, and a bucket with any generation left cannot be deleted. Page
   tokens are positions, so a listing survives deletes between pages.
-  Resumable uploads, media reads, IAM policies and HMAC keys are not
-  supported.
+  Resumable uploads, media reads and HMAC keys are not supported.
+- A new bucket's IAM policy grants the project's convenience values the
+  legacy bucket roles, and the legacy object roles too when it is created
+  with uniform bucket-level access. `setIamPolicy` replaces the bindings; a
+  stale etag fails with 412 `conditionNotMet`, so a set that took effect but
+  lost its response makes the client's own retry fail with 412 too. Roles must
+  be `roles/storage.*` or custom, and members well formed (400 otherwise).
+  Conditions need uniform bucket-level access and policy version 3. With
+  public access prevention enforced, adding `allUsers` or
+  `allAuthenticatedUsers` fails with 412. `WithServiceAccountLookup` refuses
+  `serviceAccount:` members its lookup does not know with Cloud Storage's 400,
+  so a test can model a new service account that IAM has not propagated yet.
+  `testIamPermissions` answers from the server's `access.Policy`.
+  `BucketPolicy` and `PutBucketPolicy` read and seed a policy.
 - Managed folders need uniform bucket-level access on their bucket, and their
   names end with `/`. Deleting one that holds objects or other managed
   folders fails unless `allowNonEmpty=true`, which needs
   `storage.managedFolders.setIamPolicy` under `WithPolicy` and leaves what it
   held in place. A bucket with a managed folder left cannot be deleted, nor
   can its uniform bucket-level access be turned off. While uniform access is
-  on, predefined ACLs fail with 400. Public access prevention is recorded and
-  reported, not enforced. `PutManagedFolder` makes one directly. Managed
+  on, predefined ACLs fail with 400. Public access prevention is enforced only
+  on bucket IAM policies. `PutManagedFolder` makes one directly. Managed
   folder IAM policies are not supported.
 - A fault rule's `Resource` is the path below `/storage/v1/`, such as
-  `b/my-bucket/o/my-object` or `b/my-bucket/managedFolders/logs/`, and for an
-  insert the bucket, object or managed folder it makes.
+  `b/my-bucket/o/my-object` or `b/my-bucket/managedFolders/logs/`, for an
+  insert the bucket, object or managed folder it makes, and for the bucket
+  IAM methods the bucket, such as `b/my-bucket`.
 
 For Azure Resource Manager:
 
