@@ -24,6 +24,7 @@ failure replays from its seed.
 | [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. On the Google stand-ins that report a `google.rpc.Code` (Managed Lustre, Filestore, Service Networking, Service Usage, Resource Manager and BigQuery) a fault can choose the code it ends with, such as `ABORTED` or `UNKNOWN`, which an HTTP status alone cannot name. |
 | [`aws/cur`](https://pkg.go.dev/github.com/parallelworks/squall/aws/cur) | AWS Cost and Usage Reports: report definitions (put with the API's field rules, a per-account limit and a check that the S3 bucket's policy allows report delivery, describe with pages, delete). |
 | [`aws/ec2`](https://pkg.go.dev/github.com/parallelworks/squall/aws/ec2) | Amazon EC2: instances (run with client tokens into a subnet, the default VPC or several network interfaces across an instance type's network cards, EFA included; describe with filters and pages, start, stop, terminate, change type or which attached volumes terminating deletes), images (describe, register from snapshots, deregister, or set up without a root device), instance types with their network cards and EFA support, EBS volumes (create, copy, describe, attach, detach, delete, optionally kept listed as `deleted`, or fail into `error`), EBS snapshots (create, copy across regions, describe with filters and pages, delete, or fail into `error`), placement groups (create, describe and delete, through `pending` and `deleting`), tags (create, delete, describe, with the reserved `aws:` tags AWS services set), Elastic IP addresses (allocate, describe, release, associate with an interface or instance, disassociate), network interfaces (create with client tokens, describe, delete, attaching and detaching), and VPC networking: default VPCs, VPCs and their DNS attributes, subnets and whether they map public IP addresses on launch, availability zones, internet gateways (create, attach, detach, delete), NAT gateways on Elastic IP addresses, route tables with their routes and subnet associations, DHCP options, security groups (create, describe groups and rules with filters and pages, authorize and revoke ingress and egress rules, delete) with each VPC's default group, and VPC attachments to transit gateways the test sets up, refusing deletes with dependencies as EC2 does. |
+| [`aws/efs`](https://pkg.go.dev/github.com/parallelworks/squall/aws/efs) | Amazon EFS: file systems (create with creation tokens and FileSystemAlreadyExists naming the existing one, performance and throughput modes and encryption, describe by ID or token or all with pages, delete refused with FileSystemInUse while mount targets remain), mount targets (create in subnets the test sets up, with an address from the subnet's range and one per availability zone and VPC as EFS enforces, describe by file system or ID with pages, delete), tags, and lifecycle states from creating to available and from deleting to gone that a test can hold. |
 | [`aws/fsx`](https://pkg.go.dev/github.com/parallelworks/squall/aws/fsx) | Amazon FSx: Lustre file systems (create with client request tokens and FSx's capacity, deployment type, throughput, storage type, Lustre version and S3 data repository rules, describe by ID or with pages, delete) that go from CREATING to AVAILABLE or end in FAILED, and from DELETING to gone, as describes see them, and their tags (tag, untag, list with pages). |
 | [`aws/iam`](https://pkg.go.dev/github.com/parallelworks/squall/aws/iam) | AWS Identity and Access Management: roles (create with IAM's checks of names, paths, trust policies and tags, get, delete refusing a role that still has policies attached), their managed policies (attach within the per-role quota, detach, list with path prefixes and pages), and the policy simulator (SimulatePrincipalPolicy, which answers each action allowed or an implicit deny from the access policy the test grants a user, group or role, 100 results to a page). |
 | [`aws/route53`](https://pkg.go.dev/github.com/parallelworks/squall/aws/route53) | Amazon Route 53: public and private hosted zones (create with caller references, get, list and list by name with pages, delete), public zones' delegation sets, private zones' VPC associations, tags, and record sets (change in atomic batches with CREATE, UPSERT and DELETE, list with pages), and changes (get). |
@@ -625,6 +626,30 @@ For Amazon Route 53:
   `MaxItems` is omitted.
 - A fault rule's `Resource` is the bare hosted zone ID, or the zone's name for
   `CreateHostedZone`.
+
+For Amazon EFS:
+
+- Signatures are not checked; the region comes from the SigV4 credential
+  scope, and each region keeps its own resources. A `FileSystemId` may be an
+  ID or an ARN of the server's account, 123456789012 unless `WithAccountID`
+  sets another.
+- A `CreationToken` a file system holds fails with 409
+  `FileSystemAlreadyExists`, which carries that file system's ID, until the
+  file system is gone. One Zone file systems are rejected with `BadRequest`.
+- Subnets are set up by the test with `PutSubnet` or `WithSubnetLookup`; any
+  other fails with `SubnetNotFound`. A mount target takes the lowest free
+  address in its subnet after the four EC2 keeps, and a file system takes
+  one mount target per availability zone, all in one VPC, else
+  `MountTargetConflict`. Security groups are recorded, not looked up.
+- File systems and mount targets go from `creating` to `available`, and from
+  `deleting` to gone, as describes see them; `WithSettleAfter` holds them in
+  transition and `Settle` ends it. `DeleteFileSystem` fails with
+  `FileSystemInUse` while any mount target remains, deleting ones included.
+  A fault in `FailOperation` mode leaves a new file system or mount target in
+  `error`.
+- A fault rule's `Resource` is the region and ID, such as
+  `us-east-1/fs-…`, and for a create, the resource being created or the file
+  system that holds the creation token.
 
 For AWS IAM:
 
