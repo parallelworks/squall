@@ -47,7 +47,8 @@
 // "projects/my-project/datasets/my_dataset", the one being created for an
 // insert, or "projects/my-project/datasets" for a list.
 // [fault.FailOperation] fails a call as [fault.Reject] does, since none of
-// these methods starts an operation.
+// these methods starts an operation. [fault.Fault.WithRPCCode] names the
+// code an injected error gives as its status.
 //
 // [WithPolicy] grants the caller a set of IAM permissions and refuses a call
 // that needs one it lacks with 403 accessDenied, before any fault:

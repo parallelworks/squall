@@ -107,7 +107,7 @@ func (s *Server) listLogWorkspaces(c *call) (*reply, *apiError) {
 	if err := s.readableGroup(c); err != nil {
 		return nil, err
 	}
-	return ok(listBody(s.listed(c, logWorkspaceKind), func(res *resource) any { return renderLogWorkspace(res) })), nil
+	return s.pageResources(c, s.listed(c, logWorkspaceKind), func(res *resource) any { return renderLogWorkspace(res) })
 }
 
 // deleteLogWorkspace keeps the workspace as deleted, or with force=true

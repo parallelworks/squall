@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 var (
@@ -176,6 +177,22 @@ func (s *Server) patchGalleryVersion(c *call) (*reply, *apiError) {
 	s.update(res, p)
 	op := s.change(c, res, paths, 0, stateUpdating, nil)
 	return accepted(c, op, http.StatusOK, http.StatusOK, false, render), nil
+}
+
+// versionDeletionBlocked fails the deletion of the image version res while
+// its safetyProfile blocks deletion before its end-of-life date, which has not
+// passed or is not set. The caller holds s.mu.
+func (s *Server) versionDeletionBlocked(res *resource) *apiError {
+	safety, _ := res.props["safetyProfile"].(map[string]any)
+	if blocked, _ := boolean(safety, "blockDeletionBeforeEndOfLife"); !blocked {
+		return nil
+	}
+	publishing, _ := res.props["publishingProfile"].(map[string]any)
+	if eol, err := time.Parse(time.RFC3339, str(publishing, "endOfLifeDate")); err == nil && !eol.After(s.now()) {
+		return nil
+	}
+	return newError(http.StatusConflict, "OperationNotAllowed",
+		"Gallery image version %s cannot be deleted before its end-of-life date, as its safetyProfile.blockDeletionBeforeEndOfLife is true.", res.id)
 }
 
 // prepareGalleryImage validates p as the new body of the image definition
@@ -456,7 +473,7 @@ func (s *Server) listGallery(l *galleryLevel) handler {
 			prefix := key(l.parent(c)) + "/"
 			items = slices.DeleteFunc(items, func(res *resource) bool { return !strings.HasPrefix(key(res.id), prefix) })
 		}
-		return ok(listBody(items, func(res *resource) any { return renderGallery(res, false) })), nil
+		return s.pageResources(c, items, func(res *resource) any { return renderGallery(res, false) })
 	}
 }
 

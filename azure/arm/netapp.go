@@ -254,7 +254,7 @@ func (s *Server) listNetApp(l *netappLevel) handler {
 				items = slices.DeleteFunc(items, func(res *resource) bool { return key(str(res.props, "volumeResourceId")) != key(volume) })
 			}
 		}
-		return ok(listBody(items, func(res *resource) any { return s.renderNetAppListed(res) })), nil
+		return s.pageResources(c, items, func(res *resource) any { return s.renderNetAppListed(res) })
 	}
 }
 

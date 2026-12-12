@@ -109,7 +109,7 @@ func (s *Server) listAmlfs(c *call) (*reply, *apiError) {
 	if err := s.readableGroup(c); err != nil {
 		return nil, err
 	}
-	return ok(listBody(s.listed(c, amlfsKind), func(res *resource) any { return renderAmlfs(res) })), nil
+	return s.pageResources(c, s.listed(c, amlfsKind), func(res *resource) any { return renderAmlfs(res) })
 }
 
 func (s *Server) deleteAmlfs(c *call) (*reply, *apiError) {

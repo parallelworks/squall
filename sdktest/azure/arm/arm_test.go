@@ -59,6 +59,8 @@ type clients struct {
 	sets        *armcompute.VirtualMachineScaleSetsClient
 	setVMs      *armcompute.VirtualMachineScaleSetVMsClient
 	skus        *armcompute.ResourceSKUsClient
+	vmImages    *armcompute.VirtualMachineImagesClient
+	tags        *armresources.TagsClient
 	disks       *armcompute.DisksClient
 	snapshots   *armcompute.SnapshotsClient
 	galleries   *armcompute.GalleriesClient
@@ -101,6 +103,7 @@ type clients struct {
 	workspaces  *armmachinelearning.WorkspacesClient
 	logs        *armoperationalinsights.WorkspacesClient
 	roles       *armauthorization.RoleAssignmentsClient
+	perms       *armauthorization.PermissionsClient
 	providers   *armresources.ProvidersClient
 	exports     *armcostmanagement.ExportsClient
 	requests    *[]string
@@ -205,6 +208,7 @@ func setupWith(t *testing.T, retry policy.RetryOptions, opts ...arm.Option) *cli
 		server: s, groups: resources.NewResourceGroupsClient(), resources: resources.NewClient(),
 		vms: compute.NewVirtualMachinesClient(), extensions: compute.NewVirtualMachineExtensionsClient(), sets: compute.NewVirtualMachineScaleSetsClient(),
 		setVMs: compute.NewVirtualMachineScaleSetVMsClient(), skus: compute.NewResourceSKUsClient(),
+		vmImages: compute.NewVirtualMachineImagesClient(), tags: resources.NewTagsClient(),
 		disks: compute.NewDisksClient(), snapshots: compute.NewSnapshotsClient(), galleries: compute.NewGalleriesClient(),
 		images: compute.NewGalleryImagesClient(), versions: compute.NewGalleryImageVersionsClient(),
 		nics: network.NewInterfacesClient(), pips: network.NewPublicIPAddressesClient(), nsgs: network.NewSecurityGroupsClient(),
@@ -219,7 +223,8 @@ func setupWith(t *testing.T, retry policy.RetryOptions, opts ...arm.Option) *cli
 		cognitive: cog.NewAccountsClient(), deployments: cog.NewDeploymentsClient(), deleted: cog.NewDeletedAccountsClient(),
 		capacities: cog.NewModelCapacitiesClient(), search: search.NewServicesClient(), searchKeys: search.NewAdminKeysClient(),
 		vaults: keyvault.NewVaultsClient(), components: insights.NewComponentsClient(), workspaces: ml.NewWorkspacesClient(),
-		logs: logs.NewWorkspacesClient(), roles: authorization.NewRoleAssignmentsClient(), providers: resources.NewProvidersClient(), exports: cost.NewExportsClient(),
+		logs: logs.NewWorkspacesClient(), roles: authorization.NewRoleAssignmentsClient(), perms: authorization.NewPermissionsClient(),
+		providers: resources.NewProvidersClient(), exports: cost.NewExportsClient(),
 		requests: requests, options: options, blobURL: blobs.URL,
 	}
 }

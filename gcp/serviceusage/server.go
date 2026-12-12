@@ -53,7 +53,9 @@
 // "serviceusage.services.enable". A call's resource is its path below /v1/
 // without its verb, such as "projects/my-project/services/bigquery.googleapis.com",
 // or the operation's name. [fault.FailOperation] ends an enable or disable's
-// operation in an error without the change taking effect.
+// operation in an error without the change taking effect, with the
+// google.rpc.Code [fault.Fault.WithRPCCode] chooses or the one its status
+// maps to.
 //
 // [WithPolicy] grants the caller a set of IAM permissions and refuses a call
 // that needs one it lacks with 403 PERMISSION_DENIED, before any fault:
@@ -144,6 +146,7 @@ var defaultCatalog = map[string]string{
 	"cloudresourcemanager.googleapis.com": "Cloud Resource Manager API",
 	"compute.googleapis.com":              "Compute Engine API",
 	"container.googleapis.com":            "Kubernetes Engine API",
+	"file.googleapis.com":                 "Cloud Filestore API",
 	"iam.googleapis.com":                  "Identity and Access Management (IAM) API",
 	"logging.googleapis.com":              "Cloud Logging API",
 	"lustre.googleapis.com":               "Google Cloud Managed Lustre API",

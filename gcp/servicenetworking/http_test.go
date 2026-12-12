@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/squall/fault"
 	"github.com/parallelworks/squall/gcp/servicenetworking"
 )
 
@@ -58,5 +59,38 @@ func TestOperationsCanBeRead(t *testing.T) {
 	code, again := do(t, s, http.MethodPost, connections, `{"network":"projects/p/global/networks/n","reservedPeeringRanges":["r"]}`)
 	if code != http.StatusOK || again["error"].(map[string]any)["code"] != float64(9) {
 		t.Fatalf("a second create = %d %v, want an operation that ends in FAILED_PRECONDITION", code, again)
+	}
+}
+
+func TestLookupConnectionTakesTheProjectByNumberOrID(t *testing.T) {
+	s := servicenetworking.New(servicenetworking.WithProjectNumber("p", 123))
+	if code, _ := do(t, s, http.MethodPost, connections, `{"network":"projects/p/global/networks/n","reservedPeeringRanges":["r"]}`); code != http.StatusOK {
+		t.Fatalf("create = %d", code)
+	}
+	for _, network := range []string{"projects/p/global/networks/n", "projects/123/global/networks/n"} {
+		c, ok := s.LookupConnection(network)
+		if !ok || c.Network != "projects/123/global/networks/n" || c.ReservedPeeringRanges[0] != "r" {
+			t.Errorf("LookupConnection(%s) = %+v, %v", network, c, ok)
+		}
+	}
+	for _, network := range []string{"projects/p/global/networks/other", "n", ""} {
+		if c, ok := s.LookupConnection(network); ok {
+			t.Errorf("LookupConnection(%q) = %+v, want none", network, c)
+		}
+	}
+}
+
+func TestAFailedOperationEndsWithTheChosenCode(t *testing.T) {
+	for f, want := range map[fault.Fault]float64{
+		fault.FailOperation(http.StatusConflict):                                           6,
+		fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted):            10,
+		fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeUnknown): 2,
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "servicenetworking.services.connections.create", Fault: f})
+		s := servicenetworking.New(servicenetworking.WithFaults(faults))
+		_, op := do(t, s, http.MethodPost, connections, `{"network":"projects/p/global/networks/n","reservedPeeringRanges":["r"]}`)
+		if e, _ := op["error"].(map[string]any); op["done"] != true || e["code"] != want {
+			t.Errorf("%v: create = %v, want error code %v", f, op, want)
+		}
 	}
 }

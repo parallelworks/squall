@@ -12,8 +12,10 @@ import (
 
 	gcompute "cloud.google.com/go/compute/apiv1"
 	"cloud.google.com/go/compute/apiv1/computepb"
+	"github.com/googleapis/gax-go/v2/apierror"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
+	"google.golang.org/grpc/codes"
 
 	"github.com/parallelworks/squall/fault"
 	"github.com/parallelworks/squall/gcp/compute"
@@ -307,6 +309,24 @@ func TestFaults(t *testing.T) {
 				t.Fatalf("Injected = %v", got)
 			}
 		})
+	}
+}
+
+// A compute operation carries an HTTP status, not a google.rpc.Code, so the client's code comes from the status.
+func TestAFailedOperationsCodeComesFromItsStatus(t *testing.T) {
+	for _, tc := range []struct {
+		f    fault.Fault
+		want codes.Code
+	}{
+		{fault.Fault{Mode: fault.ModeFailOperation}.WithRPCCode(fault.CodeAborted), codes.Aborted},
+		{fault.FailOperation(http.StatusConflict), codes.Aborted},
+		{fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeUnknown), codes.Internal},
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "compute.addresses.insert", Fault: tc.f})
+		err := insert(t, newClient(t, compute.New(compute.WithFaults(faults))), &computepb.Address{Name: new("ip-1")})
+		if e, ok := errors.AsType[*apierror.APIError](err); !ok || e.GRPCStatus().Code() != tc.want {
+			t.Errorf("%v: insert = %v, want %v", tc.f, err, tc.want)
+		}
 	}
 }
 

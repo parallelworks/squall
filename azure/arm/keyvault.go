@@ -51,7 +51,7 @@ func (s *Server) listVaults(c *call) (*reply, *apiError) {
 	if err := s.readableGroup(c); err != nil {
 		return nil, err
 	}
-	return ok(listBody(s.listed(c, vaultKind), func(res *resource) any { return renderVault(res) })), nil
+	return s.pageResources(c, s.listed(c, vaultKind), func(res *resource) any { return renderVault(res) })
 }
 
 // renderVault shows a vault being created or updated as RegisteringDns, as

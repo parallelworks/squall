@@ -116,7 +116,7 @@ func (s *Server) insertGlobalAddress(r *http.Request, opFault *apiError) (any, *
 	if opFault != nil {
 		return encoded(s.startOperation(r, reqID, "insert", path, 0, opFault, nil)), nil
 	}
-	a.Kind, a.ID, a.CreationTimestamp, a.Status = "compute#address", s.newID(), timestamp(s.now()), "RESERVED"
+	a.Kind, a.ID, a.CreationTimestamp = "compute#address", s.newID(), timestamp(s.now())
 	a.SelfLink, a.LabelFingerprint = selfLinkBase+path, fingerprint(a.Labels)
 	if a.AddressType == addressExternal {
 		a.NetworkTier = cmp.Or(a.NetworkTier, "PREMIUM")
@@ -126,7 +126,7 @@ func (s *Server) insertGlobalAddress(r *http.Request, opFault *apiError) (any, *
 		s.ipHolders[ipKey(global, addressExternal, a.Address)] = path
 	}
 	scoped(s.globalAddresses, global).put(a.Name, &a)
-	return encoded(s.startOperation(r, reqID, "insert", path, a.ID, nil, nil)), nil
+	return encoded(s.startReservation(r, reqID, path, &a)), nil
 }
 
 // GlobalAddresses returns every global address the server holds, ordered by selfLink.

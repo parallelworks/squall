@@ -2,7 +2,6 @@ package arm
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -281,16 +280,14 @@ func (s *Server) listAccounts(inGroup bool) handler {
 	return func(c *call) (*reply, *apiError) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		var items []*resource
+		render := func(res *resource) any { return s.accountBody(res) }
 		if inGroup {
 			if err := s.readableGroup(c); err != nil {
 				return nil, err
 			}
-			items = s.listed(c, accountKind)
-		} else {
-			items = s.listedInSubscription(c, accountKind)
+			return s.pageResources(c, s.listed(c, accountKind), render)
 		}
-		return ok(listBody(items, func(res *resource) any { return s.accountBody(res) })), nil
+		return s.pageByID(c, s.listedInSubscription(c, accountKind), render)
 	}
 }
 
@@ -600,13 +597,23 @@ func (s *Server) listChildren(ch *child) handler {
 			return nil, unsupported("$filter is not supported")
 		}
 		prefix := key(ch.prefix(c))
-		var items []map[string]any
+		size := s.pageSize
+		if ch != tables {
+			if size, err = s.maxPageSize(c); err != nil {
+				return nil, err
+			}
+		}
+		type listItem struct {
+			pos string
+			m   map[string]any
+		}
+		var items []listItem
 		for k, res := range s.resources {
 			if res.kind == ch.kind && strings.HasPrefix(k, prefix) && strings.HasPrefix(res.name, filter) {
-				items = append(items, s.renderChild(ch, res))
+				items = append(items, listItem{key(res.name) + "\x00" + liveRank, s.renderChild(ch, res)})
 				if expand["snapshots"] {
 					for _, sn := range res.shareSnapshots {
-						items = append(items, renderShareSnapshot(sn, false))
+						items = append(items, listItem{key(res.name) + "\x00" + snapshotRank + stamp(sn.at), renderShareSnapshot(sn, false)})
 					}
 				}
 			}
@@ -623,12 +630,10 @@ func (s *Server) listChildren(ch *child) handler {
 			props := m["properties"].(map[string]any)
 			props["deleted"], props["deletedTime"], props["version"] = true, timestamp(d.deleted), d.version
 			props["remainingRetentionDays"] = daysLeft(d.deleted, now, d.keep)
-			items = append(items, m)
+			items = append(items, listItem{key(d.res.name) + "\x00" + deletedRank + d.version, m})
 		}
-		slices.SortStableFunc(items, func(a, b map[string]any) int {
-			return cmp.Or(cmp.Compare(key(a["name"].(string)), key(b["name"].(string))), compareDeleted(a, b))
-		})
-		return ok(listBody(items, func(m map[string]any) any { return m })), nil
+		slices.SortFunc(items, func(a, b listItem) int { return strings.Compare(a.pos, b.pos) })
+		return page(c, items, func(it listItem) string { return it.pos }, size, childTokens(acct.name), func(it listItem) any { return it.m })
 	}
 }
 
@@ -699,18 +704,6 @@ func renderContainer(res *resource) map[string]any {
 	}
 	renderWorm(res, props)
 	return m
-}
-
-// compareDeleted orders a live container before deleted ones of its name.
-func compareDeleted(a, b map[string]any) int {
-	deleted := func(m map[string]any) bool { v, _ := m["properties"].(map[string]any)["deleted"].(bool); return v }
-	switch {
-	case deleted(a) == deleted(b):
-		return 0
-	case deleted(a):
-		return 1
-	}
-	return -1
 }
 
 func renderQueue(res *resource) map[string]any {

@@ -4,8 +4,9 @@
 // A [Policy] holds the permissions a test grants: Google Cloud IAM permissions
 // such as "compute.instances.create", AWS IAM actions such as
 // "ec2:RunInstances", Azure RBAC actions such as
-// "Microsoft.Compute/virtualMachines/write", or OpenStack policy rules such as
-// "os_compute_api:servers:create" or "create_floatingip". A server asks it
+// "Microsoft.Compute/virtualMachines/write", OpenStack policy rules such as
+// "os_compute_api:servers:create" or "create_floatingip", or Oracle Cloud
+// Infrastructure permissions such as "INSTANCE_CREATE". A server asks it
 // about every call with [Policy.Check] and refuses a call that needs a
 // permission the policy lacks, with the error the real cloud returns. Running code under test with
 // exactly the permissions it claims to need shows which it needs but lacks
@@ -97,6 +98,16 @@ func (p *Policy) Check(c Call) []string {
 // a denial, as a permission test answers. A nil *Policy grants everything.
 func (p *Policy) Grants(perm string) bool {
 	return p == nil || p.granted(perm)
+}
+
+// Permissions returns the permissions the policy grants, wildcards included,
+// in the order they were granted, as a cloud lists a caller's effective
+// permissions. A nil *Policy returns nil.
+func (p *Policy) Permissions() []string {
+	if p == nil {
+		return nil
+	}
+	return slices.Clone(p.grants)
 }
 
 // Used returns, sorted, every permission an allowed call needed.

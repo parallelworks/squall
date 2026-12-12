@@ -81,6 +81,11 @@ func (s *Server) putGroup(c *call) (*reply, *apiError) {
 	defer s.mu.Unlock()
 	g, exists := s.groups[groupKey(c)]
 	status := http.StatusOK
+	if exists {
+		if err := s.moveLock(g); err != nil {
+			return nil, err
+		}
+	}
 	switch {
 	case exists && g.state == stateDeleting:
 		return nil, groupBeingDeleted(g.name)
@@ -106,6 +111,9 @@ func (s *Server) deleteGroup(c *call) (*reply, *apiError) {
 	}
 	if g.pending != nil {
 		return accepted(c, g.pending, http.StatusOK, http.StatusAccepted, true, noBody), nil
+	}
+	if err := s.moveLock(g); err != nil {
+		return nil, err
 	}
 	for _, res := range s.resources {
 		if res.inGroup(gk) {
@@ -192,7 +200,11 @@ func (s *Server) listGroups(c *call) (*reply, *apiError) {
 		}
 	}
 	slices.SortFunc(out, func(a, b *group) int { return cmp.Compare(key(a.name), key(b.name)) })
-	return ok(listBody(firstN(out, top), func(g *group) any { return g.render() })), nil
+	render := func(g *group) any { return g.render() }
+	if top >= 0 {
+		return ok(listBody(firstN(out, top), render)), nil
+	}
+	return page(c, out, func(g *group) string { return key(g.name) }, s.pageSize, opaqueTokens, render)
 }
 
 // parseTop reads the call's $top, or -1 when it has none.
@@ -263,7 +275,7 @@ func (s *Server) listGroupResources(c *call) (*reply, *apiError) {
 		}
 	}
 	slices.SortFunc(out, func(a, b *resource) int { return cmp.Compare(key(a.id), key(b.id)) })
-	return ok(listBody(firstN(out, top), func(res *resource) any {
+	render := func(res *resource) any {
 		full := s.renderOne(res)
 		m := genericView(full)
 		m["name"] = genericName(res.id)
@@ -278,7 +290,11 @@ func (s *Server) listGroupResources(c *call) (*reply, *apiError) {
 			m["provisioningState"] = cmp.Or(str(props, "provisioningState"), res.state)
 		}
 		return m
-	})), nil
+	}
+	if top >= 0 {
+		return ok(listBody(firstN(out, top), render)), nil
+	}
+	return s.pageByID(c, out, render)
 }
 
 // genericView picks from a resource as its GET shows it the members ARM's

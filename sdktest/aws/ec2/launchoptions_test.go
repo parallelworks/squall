@@ -12,7 +12,19 @@ import (
 	"github.com/parallelworks/squall/sdktest/internal/sdkerr"
 )
 
+// efaType is an instance type with EFA and t3.micro's vCPUs, so the CPU
+// option limits the launch option tests rely on still hold.
+const efaType = "efa1.small"
+
+func putEFAType(t *testing.T, s *ec2.Server) {
+	t.Helper()
+	if err := s.PutInstanceType(ec2.InstanceType{InstanceType: efaType, VCPUs: 2, MemoryMiB: 1024, EFASupported: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func withLaunchOptions(in *awsec2.RunInstancesInput) {
+	in.InstanceType = efaType
 	in.MetadataOptions = &types.InstanceMetadataOptionsRequest{
 		HttpTokens: types.HttpTokensStateRequired, HttpEndpoint: types.InstanceMetadataEndpointStateEnabled,
 		HttpPutResponseHopLimit: aws.Int32(2), InstanceMetadataTags: types.InstanceMetadataTagsStateEnabled,
@@ -30,6 +42,7 @@ func withLaunchOptions(in *awsec2.RunInstancesInput) {
 
 func TestRunInstancesLaunchOptions(t *testing.T) {
 	s := ec2.New()
+	putEFAType(t, s)
 	c := newClient(t, s)
 	in := runInput(putImage(t, s, ec2.Image{}))
 	withLaunchOptions(in)
@@ -161,6 +174,7 @@ func TestChangingTheInstanceTypeResetsCPUOptions(t *testing.T) {
 
 func TestRunInstancesLaunchOptionErrors(t *testing.T) {
 	s := ec2.New()
+	putEFAType(t, s)
 	c := newClient(t, s)
 	image := putImage(t, s, ec2.Image{})
 	held := createInterface(t, c)
@@ -213,6 +227,7 @@ func TestRunInstancesLaunchOptionsAreIdempotent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := ec2.New()
+			putEFAType(t, s)
 			c := newClient(t, s)
 			in := runInput(putImage(t, s, ec2.Image{}))
 			withLaunchOptions(in)
