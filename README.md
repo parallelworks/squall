@@ -23,7 +23,7 @@ failure replays from its seed.
 | [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. On the Google stand-ins that report a `google.rpc.Code` (Managed Lustre, Service Networking, Service Usage, Resource Manager and BigQuery) a fault can choose the code it ends with, such as `ABORTED` or `UNKNOWN`, which an HTTP status alone cannot name. |
 | [`access`](https://pkg.go.dev/github.com/parallelworks/squall/access) | Grants a set of permissions (Google Cloud IAM permissions, AWS IAM actions, Azure RBAC actions or OpenStack policy rules) and refuses calls that need one it lacks, with the error the cloud answers, including those a request's fields add and Azure's linked checks. Reports which permissions were needed but missing and which were granted but never used. |
 | [`aws/cur`](https://pkg.go.dev/github.com/parallelworks/squall/aws/cur) | AWS Cost and Usage Reports: report definitions (put with the API's field rules, a per-account limit and a check that the S3 bucket's policy allows report delivery, describe with pages, delete). |
-| [`aws/ec2`](https://pkg.go.dev/github.com/parallelworks/squall/aws/ec2) | Amazon EC2: instances (run with client tokens, describe with filters and pages, start, stop, terminate, change type or which attached volumes terminating deletes), images (describe, register from snapshots, deregister), instance types, EBS volumes (create, describe, attach, detach, delete), EBS snapshots (create, copy across regions, describe with filters and pages, delete), placement groups, tags, Elastic IP addresses (allocate, describe, release, associate with an interface or instance, disassociate), network interfaces (create with client tokens, describe, delete), and VPC networking: VPCs and their DNS attributes, subnets, availability zones, internet gateways (create, attach, detach, delete), NAT gateways on Elastic IP addresses, route tables with their routes and subnet associations, DHCP options, security groups (create, describe groups and rules with filters and pages, authorize and revoke ingress and egress rules, delete) with each VPC's default group, and VPC attachments to transit gateways the test sets up, refusing deletes with dependencies as EC2 does. |
+| [`aws/ec2`](https://pkg.go.dev/github.com/parallelworks/squall/aws/ec2) | Amazon EC2: instances (run with client tokens into a subnet, the default VPC or several network interfaces across an instance type's network cards, EFA included; describe with filters and pages, start, stop, terminate, change type or which attached volumes terminating deletes), images (describe, register from snapshots, deregister, or set up without a root device), instance types with their network cards and EFA support, EBS volumes (create, copy, describe, attach, detach, delete, optionally kept listed as `deleted`, or fail into `error`), EBS snapshots (create, copy across regions, describe with filters and pages, delete, or fail into `error`), placement groups (create, describe and delete, through `pending` and `deleting`), tags (create, delete, describe, with the reserved `aws:` tags AWS services set), Elastic IP addresses (allocate, describe, release, associate with an interface or instance, disassociate), network interfaces (create with client tokens, describe, delete, attaching and detaching), and VPC networking: default VPCs, VPCs and their DNS attributes, subnets and whether they map public IP addresses on launch, availability zones, internet gateways (create, attach, detach, delete), NAT gateways on Elastic IP addresses, route tables with their routes and subnet associations, DHCP options, security groups (create, describe groups and rules with filters and pages, authorize and revoke ingress and egress rules, delete) with each VPC's default group, and VPC attachments to transit gateways the test sets up, refusing deletes with dependencies as EC2 does. |
 | [`aws/route53`](https://pkg.go.dev/github.com/parallelworks/squall/aws/route53) | Amazon Route 53: public and private hosted zones (create with caller references, get, list and list by name with pages, delete), public zones' delegation sets, private zones' VPC associations, tags, and record sets (change in atomic batches with CREATE, UPSERT and DELETE, list with pages), and changes (get). |
 | [`aws/s3`](https://pkg.go.dev/github.com/parallelworks/squall/aws/s3) | Amazon S3: general purpose buckets (create, head, list with pages and filters, delete), their tags, versioning, policy, CORS rules and request payment, other accounts' buckets, whose policies may grant reads such as `HeadBucket`, objects (put, delete one or many, with per-key errors a fault can script, list with pages, prefixes and delimiters, list versions and delete markers), multipart uploads (create, upload parts, complete with S3's part checks, abort, list uploads and parts with pages), and Object Lock: bucket configuration with default retention, per-version GOVERNANCE and COMPLIANCE retention and legal holds that refuse deletes of a locked version, with governance bypass, on the server's clock. |
 | [`azure/arm`](https://pkg.go.dev/github.com/parallelworks/squall/azure/arm) | Azure Resource Manager: resource groups (get, create or update, list with tag filters, list the resources in one, delete with everything in them that nothing outside uses), virtual machines (create or update, get, list, instance view, deallocate, start, delete) and their extensions (create or update, get, list, delete), Uniform scale sets (create or update, update, get, list, delete, delete instances) and their VMs, managed disks (VM OS disks included) and snapshots, with cross-region incremental snapshot copies whose completionPercent climbs to 100, Azure Compute Gallery galleries, image definitions and image versions with their replication status, virtual networks and their subnets, NAT gateways, public load balancers with backend pools and outbound rules, network security groups, network interfaces and public IP addresses, the IP configurations of scale set VMs, private DNS zones, virtual network links and A record sets, resource provider registration, storage accounts with their blob containers (soft-deleted ones listed, legal holds and immutability policies that block deletes), file shares with usage stats, snapshots and soft delete, queues and tables, Azure NetApp Files accounts, capacity pools, volumes, volume snapshots, caches, backup vaults with their backups, backup policies, snapshot policies and volume groups, the Blob service's data plane (containers, and block blobs put, listed with versions, snapshots, soft-deleted and uncommitted blobs, and deleted) with RBAC data actions and account network rules, Cost Management exports at a subscription's scope, Log Analytics workspaces (create or update, recover, get, list, delete with soft deletion) and the default workspace Application Insights makes for a component that names none, Cognitive Services deployments with partner model attestations, and long-running operations to poll. |
@@ -299,8 +299,9 @@ For Amazon EC2:
 
 - Signatures are not checked. The region comes from the SigV4 credential
   scope, and each region keeps its own resources.
-- Key pair names are not validated, and there is no default VPC:
-  `RunInstances` needs a subnet or a network interface. A subnet ID the
+- Key pair names are not validated. There is no default VPC unless
+  `WithDefaultVPC` gives regions one (below), so by default `RunInstances`
+  needs a subnet or a network interface. A subnet ID the
   stand-in does not hold is accepted there and by `CreateNetworkInterface`,
   with any security group IDs, as before VPCs existed; in a subnet created
   with `CreateSubnet`, interfaces and instances take the subnet's VPC, zone
@@ -308,11 +309,59 @@ For Amazon EC2:
   ones named, which must exist there, or the VPC's default group.
   Images are registered by the test with `PutImage`, or with `RegisterImage`
   from snapshots the stand-in holds; instance types come from a small built-in
-  set or `PutInstanceType`.
+  set or `PutInstanceType`. An image `PutImage` stores with `NoRootDeviceName`
+  has no root device name, as some instance-store and malformed images have
+  it, and `DescribeImages` leaves the field out; every other image has one,
+  `/dev/xvda` unless set, and `RegisterImage` requires it, as EC2 does.
+- `WithDefaultVPC` gives the regions it names, or every region, the default
+  VPC an AWS account has: `172.31.0.0/16` with DNS hostnames on, a `/20`
+  default subnet in each zone (`172.31.0.0/20` in the first, then
+  `172.31.16.0/20` and so on, up to 16) that maps public IPv4 addresses on
+  launch, an attached internet gateway, a main route table that routes
+  `0.0.0.0/0` to it, a `default` security group and the region's default
+  DHCP options. `DescribeVpcs` reports `IsDefault` and takes the `is-default`
+  (or `isDefault`) filter, and `DescribeSubnets` reports `DefaultForAz` and
+  takes `default-for-az` (or `defaultForAz`). `RunInstances` with neither a
+  subnet nor an interface launches into the default subnet of its
+  `Placement` zone, or of the first zone, and fails with `VPCIdNotSpecified`
+  without a default VPC or `MissingInput` without a default subnet there.
+  `SecurityGroup` names in `RunInstances`, `CreateSecurityGroup` without a
+  `VpcId`, and `GroupName` in place of `GroupId` in ingress rule calls and
+  `DeleteSecurityGroup` resolve in the default VPC, as EC2 allows only there.
+  `DeleteVpc` deletes the default VPC once its subnets and gateway are gone,
+  leaving the region without one, and `CreateDefaultVpc` makes a new one
+  (`DefaultVpcAlreadyExists` while one exists). Without the option no region
+  has a default VPC, as before it existed.
+- `ModifySubnetAttribute` sets `MapPublicIpOnLaunch`, which `DescribeSubnets`
+  reports and the `map-public-ip-on-launch` filter matches. An instance
+  launched with a new primary interface in such a subnet gets a public IPv4
+  address unless its interface sets `AssociatePublicIpAddress`, and so does
+  one in a default subnet. `AssignIpv6AddressOnCreation` can only be set to
+  false, since subnets have no IPv6 blocks here; the other subnet attributes
+  are rejected as unknown parameters.
 - Snapshots record the volume's size and encryption, not its data, and every
   one is the caller's own: `DescribeSnapshots` with an owner other than `self`
   lists none. `DeleteSnapshot` fails with `InvalidSnapshot.InUse` while a
-  registered image maps the snapshot.
+  registered image maps the snapshot. `PutSnapshot` sets one up, including
+  one in the `error` state with a `StateMessage`, or one carrying the tags
+  with the reserved `aws:` prefix that AWS Backup and Data Lifecycle Manager
+  set, such as `aws:backup:source-resource`.
+- Volumes go from `creating` to `available`. `DeleteVolume` takes an
+  `available` or `error` volume and answers `IncorrectState` for the rest.
+  By default the delete completes at once and the volume is gone, as before
+  `deleted` was modeled: describes, `Volumes` and every other call treat it as
+  missing (`InvalidVolume.NotFound`), and a volume terminating deletes goes
+  the same way. `WithSettleAfter` holds it `deleting` like other transitions.
+  `WithDeletedVolumesVisible` keeps a deleted volume listed as `deleted` for a
+  number of describes after its delete completes, or until `ForgetVolume`.
+  EC2 documents the `deleted` state but not how long a volume shows in it,
+  and the SDK's `VolumeDeleted` waiter accepts both `deleted` and
+  `InvalidVolume.NotFound`, so either answer is EC2's.
+  `CopyVolumes` makes a volume from an `available` or `in-use` one, in its
+  zone, with `SourceVolumeId` set, its size unless a larger one is given, gp2
+  unless a type is given, and encrypted if its source is; Multi-Attach is not
+  supported. `PutVolume` sets up a volume that is not attached, such as a
+  copy, one in `error`, or one `deleted` that stays listed until forgotten.
 - `CopySnapshot`, called in the destination region, copies a `completed`
   snapshot from `SourceRegion` into a new snapshot there that starts `pending`
   and completes like a new snapshot. A source that region does not hold fails
@@ -327,6 +376,8 @@ For Amazon EC2:
   `Encrypted=false`, and a `KmsKeyId` without `Encrypted=true`, are accepted,
   though the API reference allows neither.
 - `ModifyInstanceAttribute` changes the instance type of a stopped instance,
+  to a type whose network cards and EFA support take the instance's
+  interfaces (failing with the codes a launch would; inferred),
   or, with `BlockDeviceMapping`, the `DeleteOnTermination` of volumes
   attached to the instance in any state, `true` when a mapping leaves it
   out; `DescribeVolumes`, `DescribeInstances` and termination follow the new
@@ -338,9 +389,21 @@ For Amazon EC2:
   only one attribute can change at a time and names no codes).
 - `RunInstances` records metadata, private DNS name and CPU options, and the
   primary interface's type (`interface` or `efa`; with an existing interface,
-  only that interface's type) and network card index (only 0, the same launch
-  as leaving it out); `DescribeInstances` returns them, with metadata options
-  pending until the instance first settles. EFA and AMD SEV-SNP are not checked
+  only that interface's type); `DescribeInstances` returns them, with metadata
+  options pending until the instance first settles. A launch may also create
+  more interfaces, of type `interface`, `efa` or `efa-only` (which has no IP
+  address), at other device indexes or on other network cards, which
+  `DescribeInstances` lists with their card and device indexes. They are
+  checked against the instance type's network cards and EFA support, which
+  `DescribeInstanceTypes` reports as `NetworkInfo` and `PutInstanceType`
+  sets: a card the type lacks fails with `InvalidParameterValue`, more
+  interfaces than a card takes with `AttachmentLimitExceeded`, and EFA on a
+  type without it, or more EFA interfaces than it takes, with
+  `InvalidParameterCombination` (inferred: EC2 documents the limits, not the
+  codes). A built-in type has one card and no EFA. An address an interface
+  asks for must be IPv4, usable in its subnet, free and asked for once in the
+  launch; the interfaces that ask for none take the next free addresses
+  around those, and a launch that fails changes nothing. AMD SEV-SNP is not checked
   against the instance type. CPU options take up to the type's default cores
   and threads per core, which `DescribeInstanceTypes` reports, and any core
   count from 1 up, where EC2 accepts only the counts it lists for each type.
@@ -349,13 +412,34 @@ For Amazon EC2:
   `DescribeSnapshots` after a change shows the state it settles in, so the
   SDK's waiters return at once; `WithSettleAfter` holds them in transition for
   more describes, or until the test calls `Settle`. Describes are consistent at once, not eventually.
+- Network interface attachments and placement groups complete at the call by
+  default, as before they had transitional states. Under `WithSettleAfter`, an
+  interface reads `attaching` or `detaching`, with its attachment's status
+  agreeing, and a placement group reads `pending` after a create or
+  `deleting` after a delete, until enough `DescribeNetworkInterfaces` or
+  `DescribePlacementGroups` calls see it or `Settle`. A launch's interfaces
+  also finish attaching when the instance runs. `DeleteNetworkInterface` takes
+  only an `available` interface. While a group is deleting, creating its name
+  again fails with `InvalidPlacementGroup.Duplicate` and launching into it with
+  `InvalidPlacementGroup.Unknown` (inferred); a launch into a `pending` group
+  is accepted. EC2 lists `deleted` as a placement group state but documents
+  nothing about a deleted group staying visible, so one is gone once deleted.
+  `PutNetworkInterface` sets up an interface in any status EC2 lists,
+  `associated` included, which no call makes, and `PutPlacementGroup` a group
+  in any state.
 - Terminated instances stay visible, as in EC2, until the test calls
-  `ForgetInstance`. Termination deletes the interface and volumes marked to
+  `ForgetInstance`. Termination deletes the interfaces and volumes marked to
   delete on termination and releases the rest.
-- A `CreateNetworkInterface`, `RunInstances` or `CreateVolume` that repeats a
-  `ClientToken` with the same parameters gets what the first call created, as
-  the real API does for retries; with other parameters it fails with
-  `IdempotentParameterMismatch`.
+- A `CreateNetworkInterface`, `RunInstances`, `CreateVolume` or `CopyVolumes`
+  that repeats a `ClientToken` with the same parameters gets what the first
+  call created, as the real API does for retries; with other parameters it
+  fails with `IdempotentParameterMismatch`.
+- Callers cannot set or remove tags with the reserved `aws:` prefix, which
+  fail with `InvalidParameterValue`; `DeleteTags` without tags removes every
+  other tag, and the reserved ones do not count toward the 50-tag limit.
+  `DescribeTags` lists the tags of every resource the stand-in tags, with the
+  `key`, `value`, `resource-id`, `resource-type` and `tag:<key>` filters, the
+  last matching every tag of a resource that has that tag.
 - Filters take EC2's `*` and `?` wildcards. Filter names and parameters the
   stand-in does not support are rejected with 400 rather than ignored.
 - Public IP addresses come from 100.64.0.0/10 and private ones from
@@ -375,8 +459,10 @@ For Amazon EC2:
   with `InvalidPermission.Duplicate` and revoking a missing rule with
   `InvalidPermission.NotFound`, as in a nondefault VPC. Prefix lists, the
   flat `CidrIp` parameters and rule tags are not supported. Group names stand
-  in for IDs only in `DescribeSecurityGroups`, where they match groups of that
-  name in any VPC.
+  in for IDs in a region's default VPC (above), where a name and an ID
+  together fail with `InvalidParameterCombination`, since EC2 takes either;
+  otherwise only in `DescribeSecurityGroups`, where they match groups of that
+  name in any VPC, and elsewhere a name fails with `VPCIdNotSpecified`.
 - Deletes fail with `DependencyViolation` while something depends on the
   resource, as in EC2: a VPC with subnets, an attached internet gateway,
   extra route tables or security groups other than its default one; a
@@ -393,8 +479,11 @@ For Amazon EC2:
   ends `failed` with EC2's failure code. Routes whose target is gone read
   `blackhole`. Transit gateways themselves are set up by the test with
   `PutTransitGateway`; the stand-in has no API to create them.
-- EC2 has no long-running operations, so a failed operation fails the call
-  before it takes effect. A fault's reason is the EC2 error code it answers
+- A failed operation (`fault.FailOperation`) fails most calls before they
+  take effect. `CreateVolume`, `CopyVolumes`, `CreateSnapshot` and
+  `CopySnapshot`, whose volume or snapshot completes after the call, succeed
+  instead, and the volume or snapshot settles in `error`, a snapshot with the
+  fault's message as its `StateMessage`. A fault's reason is the EC2 error code it answers
   with, and the generic ones become `InternalError`, `Unavailable` and
   `RequestLimitExceeded`. A fault rule's `Resource` is the region and ID, such
   as `us-east-1/eipalloc-…`, and for a create, the resource being created (the

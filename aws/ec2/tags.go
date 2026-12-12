@@ -2,6 +2,7 @@ package ec2
 
 import (
 	"maps"
+	"slices"
 	"strings"
 )
 
@@ -126,7 +127,11 @@ func (s *Server) deleteTags(c *call) (response, *apiError) {
 	remove := map[string]match{}
 	for _, n := range c.p.indexes("Tag") {
 		key := "Tag." + n
-		remove[c.p.get(key+".Key")] = match{c.p.get(key + ".Value"), c.p.values.Has(key + ".Value")}
+		k := c.p.get(key + ".Key")
+		if reserved(k) {
+			return nil, reservedTagKey()
+		}
+		remove[k] = match{c.p.get(key + ".Value"), c.p.values.Has(key + ".Value")}
 	}
 	if err := c.p.done(); err != nil {
 		return nil, err
@@ -134,10 +139,11 @@ func (s *Server) deleteTags(c *call) (response, *apiError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.retag(c.region, ids, func(have map[string]string) map[string]string {
-		if len(remove) == 0 {
-			return nil
-		}
 		out := maps.Clone(have)
+		if len(remove) == 0 {
+			maps.DeleteFunc(out, func(k, _ string) bool { return !reserved(k) })
+			return out
+		}
 		for k, m := range remove {
 			if v, ok := out[k]; ok && (!m.byValue || v == m.value) {
 				delete(out, k)
@@ -160,7 +166,7 @@ func (s *Server) retag(region string, ids []string, change func(map[string]strin
 			return nil, err
 		}
 		next := change(*tags)
-		if err := validateTags(next); err != nil {
+		if err := validateTags(userTags(next)); err != nil {
 			return nil, err
 		}
 		targets, changed = append(targets, tags), append(changed, next)
@@ -169,4 +175,140 @@ func (s *Server) retag(region string, ids []string, change func(map[string]strin
 		*tags = changed[i]
 	}
 	return &returnResponse{Return: true}, nil
+}
+
+// taggedResource is a resource that takes tags, with its type as
+// DescribeTags names it.
+type taggedResource struct {
+	id, resourceType string
+	tags             map[string]string
+}
+
+// taggedResources returns every resource in the region that takes tags. A
+// deleted volume no longer does. The caller holds s.mu.
+func (rs *regionState) taggedResources() []taggedResource {
+	var out []taggedResource
+	add := func(resourceType, id string, tags map[string]string) {
+		out = append(out, taggedResource{id, resourceType, tags})
+	}
+	for id, v := range rs.instances {
+		add("instance", id, v.Tags)
+	}
+	for id, v := range rs.volumes {
+		if v.State != stateDeleted {
+			add("volume", id, v.Tags)
+		}
+	}
+	for id, v := range rs.snapshots {
+		add("snapshot", id, v.Tags)
+	}
+	for id, v := range rs.images {
+		add("image", id, v.Tags)
+	}
+	for _, v := range rs.placementGroups {
+		if v.State != stateDeleted {
+			add("placement-group", v.GroupID, v.Tags)
+		}
+	}
+	for id, v := range rs.interfaces {
+		add("network-interface", id, v.Tags)
+	}
+	for id, v := range rs.addresses {
+		add("elastic-ip", id, v.Tags)
+	}
+	for id, v := range rs.vpcs {
+		add("vpc", id, v.Tags)
+	}
+	for id, v := range rs.subnets {
+		add("subnet", id, v.Tags)
+	}
+	for id, v := range rs.internetGateways {
+		add("internet-gateway", id, v.Tags)
+	}
+	for id, v := range rs.natGateways {
+		add("natgateway", id, v.Tags)
+	}
+	for id, v := range rs.routeTables {
+		add("route-table", id, v.Tags)
+	}
+	for id, v := range rs.securityGroups {
+		add("security-group", id, v.Tags)
+	}
+	for id, v := range rs.dhcpOptions {
+		add("dhcp-options", id, v.Tags)
+	}
+	for id, v := range rs.transitGateways {
+		add("transit-gateway", id, v.Tags)
+	}
+	for id, v := range rs.transitGatewayAttachments {
+		add("transit-gateway-attachment", id, v.Tags)
+	}
+	return out
+}
+
+type tagDescriptionXML struct {
+	ResourceID   string `xml:"resourceId"`
+	ResourceType string `xml:"resourceType"`
+	Key          string `xml:"key"`
+	Value        string `xml:"value"`
+}
+
+// token orders tag descriptions and is the NextToken that continues after one.
+func (d tagDescriptionXML) token() string { return d.ResourceID + "/" + d.Key }
+
+// tagDescriptionFields returns the values of DescribeTags filters for r's tag
+// key. A tag:<key> filter matches every tag of a resource that has that tag.
+func tagDescriptionFields(r taggedResource, key string) func(string) ([]string, bool) {
+	return func(name string) ([]string, bool) {
+		switch name {
+		case "key":
+			return []string{key}, true
+		case "value":
+			return []string{r.tags[key]}, true
+		case "resource-id":
+			return []string{r.id}, true
+		case "resource-type":
+			return []string{r.resourceType}, true
+		}
+		if k, ok := strings.CutPrefix(name, "tag:"); ok {
+			if v, ok := r.tags[k]; ok {
+				return []string{v}, true
+			}
+			return nil, true
+		}
+		return nil, false
+	}
+}
+
+type describeTagsResponse struct {
+	meta
+	Tags      []tagDescriptionXML `xml:"tagSet>item"`
+	NextToken string              `xml:"nextToken,omitempty"`
+}
+
+func (s *Server) describeTags(c *call) (response, *apiError) {
+	filters, err := c.p.filters(tagDescriptionFields(taggedResource{}, ""))
+	if err != nil {
+		return nil, err
+	}
+	limit, after, err := c.p.page("Tags", false, maxResults, "")
+	if err != nil {
+		return nil, err
+	}
+	if err := c.p.done(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var matched []tagDescriptionXML
+	for _, r := range s.lookupRegion(c.region).taggedResources() {
+		for k, v := range r.tags {
+			if matchFilters(filters, tagDescriptionFields(r, k)) {
+				matched = append(matched, tagDescriptionXML{r.id, r.resourceType, k, v})
+			}
+		}
+	}
+	slices.SortFunc(matched, func(a, b tagDescriptionXML) int { return strings.Compare(a.token(), b.token()) })
+	page, next := paginate(matched, tagDescriptionXML.token, after, limit)
+	return &describeTagsResponse{Tags: page, NextToken: next}, nil
 }
