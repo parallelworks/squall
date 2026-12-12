@@ -196,6 +196,27 @@ func TestFailedEnableOperation(t *testing.T) {
 	}
 }
 
+func TestFailedEnableEndsWithTheChosenCode(t *testing.T) {
+	for _, tc := range []struct {
+		f    fault.Fault
+		want codes.Code
+	}{
+		{fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted), codes.Aborted},
+		{fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeUnknown), codes.Unknown},
+		{fault.FailOperation(http.StatusConflict), codes.AlreadyExists},
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "serviceusage.services.enable", Fault: tc.f})
+		_, c := setup(t, serviceusage.WithFaults(faults))
+		op, err := c.EnableService(t.Context(), &serviceusagepb.EnableServiceRequest{Name: byID})
+		if err != nil {
+			t.Fatalf("%v: enable = %v, want an operation", tc.f, err)
+		}
+		if _, err := op.Wait(t.Context()); code(err) != tc.want {
+			t.Errorf("%v: wait = %v, want %v", tc.f, err, tc.want)
+		}
+	}
+}
+
 func TestLostEnableResponseConverges(t *testing.T) {
 	faults := fault.New().Add(fault.Rule{Method: "serviceusage.services.enable", Nth: 1, Fault: fault.LoseResponse()})
 	s, c := setup(t, serviceusage.WithFaults(faults))

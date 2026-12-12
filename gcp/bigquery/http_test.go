@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/squall/fault"
 	"github.com/parallelworks/squall/gcp/bigquery"
 )
 
@@ -73,6 +74,21 @@ func TestErrorShape(t *testing.T) {
 	reason := e["errors"].([]any)[0].(map[string]any)
 	if code != http.StatusNotFound || e["code"] != 404.0 || e["status"] != "NOT_FOUND" || e["message"] != "Not found: Dataset p:missing" || reason["reason"] != "notFound" || reason["domain"] != "global" {
 		t.Errorf("get = %d %v", code, body)
+	}
+}
+
+func TestAFaultCanNameItsRPCCode(t *testing.T) {
+	for f, want := range map[fault.Fault]string{
+		fault.Reject(http.StatusInternalServerError, "backendError"):                                "INTERNAL",
+		fault.Reject(http.StatusInternalServerError, "backendError").WithRPCCode(fault.CodeUnknown): "UNKNOWN",
+		fault.Reject(http.StatusConflict, "duplicate").WithRPCCode(fault.CodeAborted):               "ABORTED",
+		fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeDeadlineExceeded): "DEADLINE_EXCEEDED",
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "bigquery.datasets.get", Fault: f})
+		code, body := do(t, bigquery.New(bigquery.WithFaults(faults)), http.MethodGet, datasets+"/d", "")
+		if e := body["error"].(map[string]any); code != f.Status || e["status"] != want {
+			t.Errorf("%v: get = %d %v, want %d %s", f, code, body, f.Status, want)
+		}
 	}
 }
 
