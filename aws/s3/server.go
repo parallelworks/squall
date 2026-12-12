@@ -228,7 +228,7 @@ type Server struct {
 
 	mu          sync.Mutex
 	buckets     map[string]*bucket
-	foreign     map[string]string
+	foreign     map[string]*foreignBucket
 	nextVersion uint64
 	nextUpload  uint64
 }
@@ -248,7 +248,7 @@ func WithClock(now func() time.Time) Option {
 
 // New returns an empty server.
 func New(opts ...Option) *Server {
-	s := &Server{now: time.Now, buckets: map[string]*bucket{}, foreign: map[string]string{}}
+	s := &Server{now: time.Now, buckets: map[string]*bucket{}, foreign: map[string]*foreignBucket{}}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -259,6 +259,7 @@ func New(opts ...Option) *Server {
 // call is one parsed request.
 type call struct {
 	r      *http.Request
+	op     string
 	region string
 	bucket string
 	key    string
@@ -361,6 +362,9 @@ func (s *Server) operation(method string, c *call) (operation, *apiError) {
 	}
 	op, ok := s.ops[key]
 	if !ok || op.name == "" {
+		if err := s.foreignRefusal(c); err != nil {
+			return operation{}, err
+		}
 		what := key
 		if c.bucket != "" {
 			what += " " + c.resource()
@@ -417,6 +421,7 @@ func (s *Server) parse(w http.ResponseWriter, r *http.Request) (operation, *call
 	if err != nil {
 		return operation{}, nil, err
 	}
+	c.op = op.name
 	for _, h := range []string{"x-amz-expected-bucket-owner", "x-amz-mfa"} {
 		if r.Header.Get(h) != "" {
 			return operation{}, nil, invalidArgument("squall: the %s header is not supported", h)

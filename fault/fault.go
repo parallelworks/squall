@@ -144,7 +144,8 @@ type Rule struct {
 	// Method matches a method ID exactly, or every method with a prefix when it
 	// ends in "*" ("compute.addresses.*"). Empty matches every method.
 	Method string
-	// Resource, when set, matches only calls on that resource.
+	// Resource, when set, matches only calls on that resource, and the items
+	// of a call that name it ([Injector.DecideItem]).
 	Resource string
 	// Nth, when set, fires on the nth call the rule matches only (1-based),
 	// counting calls an earlier rule decided.
@@ -256,7 +257,7 @@ func (in *Injector) Decide(c Call) (Fault, bool) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	in.calls++
-	f, ok := in.scripted(c)
+	f, ok := in.scripted(c, false)
 	if !ok && len(in.random) > 0 {
 		if in.rng == nil {
 			in.rng = rand.New(rand.NewPCG(in.seed, 0x5eed))
@@ -271,10 +272,29 @@ func (in *Injector) Decide(c Call) (Fault, bool) {
 	return f, ok
 }
 
-func (in *Injector) scripted(c Call) (Fault, bool) {
+// DecideItem returns the fault for one item of a call that acts on many, such
+// as one key of a batch delete, and false when the item is handled normally.
+// Only rules whose Resource names the item decide it; a rule without one and
+// the random rate decide whole calls. An item counts toward a rule's Nth and
+// Times, but is not a call of its own: its Injected record carries the Seq of
+// the last call decided.
+func (in *Injector) DecideItem(c Call) (Fault, bool) {
+	if in == nil {
+		return Fault{}, false
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	f, ok := in.scripted(c, true)
+	if ok {
+		in.injected = append(in.injected, Injected{Seq: in.calls, Call: c, Fault: f})
+	}
+	return f, ok
+}
+
+func (in *Injector) scripted(c Call, item bool) (Fault, bool) {
 	var chosen *rule
 	for _, r := range in.rules {
-		if !r.matches(c) {
+		if item && r.Resource == "" || !r.matches(c) {
 			continue
 		}
 		r.matched++
