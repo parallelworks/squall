@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.39.0](https://github.com/parallelworks/squall/compare/v0.38.0...v0.39.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **fault:** a lost response (`fault.LoseResponse`) now breaks the connection before the response header is complete, so no client reads it as a 200. Calls that used to succeed because the client ignores the body of a 2xx now fail. Cloud Storage object and bucket deletes, EFS file system deletes and Microsoft Graph user deletes return an unexpected EOF. BigQuery dataset deletes, generation-pinned Cloud Storage deletes and OCI deletes under the OCI SDK's default retry policy return the client's retry answer (404); with OCI retries off, they return an unexpected EOF. The AWS SDK for Go v2 and the Azure SDK now see a connection error, which they retry for every operation, POST included, so with retries on a lost call can succeed through its retry. gophercloud reports a transport error instead of an unexpected 200. Over HTTP/2 the stream resets before any header. Middleware that wraps a stand-in's ResponseWriter must let http.ResponseController reach the connection with an Unwrap method.
+
+### Features
+
+* **azure:** private endpoints, marketplace VM images, resource moves, paged lists and effective permissions ([#130](https://github.com/parallelworks/squall/issues/130)) ([476cda8](https://github.com/parallelworks/squall/commit/476cda8ecec76b8d8c01c5c4e8c7b86c93d668fe))
+* **compute:** addresses held in RESERVING while their insert runs ([#127](https://github.com/parallelworks/squall/issues/127)) ([4cd6738](https://github.com/parallelworks/squall/commit/4cd67380726a009179cf1bb8ecd9d78a6f3e20e3))
+* **ec2:** default VPCs, EFA network cards, volume and snapshot lifecycles, volume copies, DescribeTags and more ([#131](https://github.com/parallelworks/squall/issues/131)) ([ff147b8](https://github.com/parallelworks/squall/commit/ff147b841cba33fdc6eb4261aa3bf0d48df42e9f))
+* **efs:** file systems, mount targets and tags ([#124](https://github.com/parallelworks/squall/issues/124)) ([8015a7a](https://github.com/parallelworks/squall/commit/8015a7a898bf861d5987dcff10ee4102dedef81f))
+* **fault:** failed operations and rejected calls can choose their google.rpc code, and a new Managed Lustre instance can stay unseen while its create runs ([#129](https://github.com/parallelworks/squall/issues/129)) ([09eed4c](https://github.com/parallelworks/squall/commit/09eed4cb955bcfc1276d48b8c23bd446b16c390e))
+* **filestore:** Filestore instances and their long-running operations ([#126](https://github.com/parallelworks/squall/issues/126)) ([26c447e](https://github.com/parallelworks/squall/commit/26c447e15c4c6fa346c19d306cee239fa2eb9c2e))
+* **fsx:** Lustre file systems with client request tokens, held lifecycles and tags ([#125](https://github.com/parallelworks/squall/issues/125)) ([aba85d8](https://github.com/parallelworks/squall/commit/aba85d8855ed0f3badc7bbf10ee8ee5a95da85c4))
+* **iam:** Google service accounts and their keys ([#132](https://github.com/parallelworks/squall/issues/132)) ([b6676d0](https://github.com/parallelworks/squall/commit/b6676d06a4058208986f4ea3cf889b74276b9bfc))
+* **iam:** roles, managed policy attachments and policy simulation, and STS caller identity ([#123](https://github.com/parallelworks/squall/issues/123)) ([c9f80a5](https://github.com/parallelworks/squall/commit/c9f80a5ded1d90a9f65b2d7bb673962fc96322b6))
+* **oci:** compute, virtual network, identity, object storage and file storage stand-ins ([#134](https://github.com/parallelworks/squall/issues/134)) ([cce714f](https://github.com/parallelworks/squall/commit/cce714fe2a506615f814c15674c9d53c52f43a6c))
+* **route53:** public hosted zones ([#128](https://github.com/parallelworks/squall/issues/128)) ([5856a90](https://github.com/parallelworks/squall/commit/5856a909f59f4e41e500fd8226fe60222eaa79d0))
+* **s3:** buckets other accounts share, and per-key DeleteObjects errors ([#133](https://github.com/parallelworks/squall/issues/133)) ([00174f9](https://github.com/parallelworks/squall/commit/00174f9edeca9b8f332121cb7823c645274f6478))
+* **sagemaker:** Studio domains, user profiles, spaces, apps and the hosting resources a domain leaves ([#121](https://github.com/parallelworks/squall/issues/121)) ([cdd5c42](https://github.com/parallelworks/squall/commit/cdd5c42e6fc67ff1c919b349c1329cb22cd16133))
+* **storage:** bucket IAM policies ([#136](https://github.com/parallelworks/squall/issues/136)) ([d6af98a](https://github.com/parallelworks/squall/commit/d6af98a7fb170586cd24ab3cd755fde188239300))
+
+
+### Bug fixes
+
+* **fault:** a lost response no longer reads as success to a client that ignores the body ([#135](https://github.com/parallelworks/squall/issues/135)) ([599c4ef](https://github.com/parallelworks/squall/commit/599c4ef07c7a27b378ab2df68e0e9d1a20af0bb7))
+
 ## [0.38.0](https://github.com/parallelworks/squall/compare/v0.37.0...v0.38.0) (2026-12-02)
 
 
