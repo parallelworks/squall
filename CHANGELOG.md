@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.40.0](https://github.com/parallelworks/squall/compare/v0.39.0...v0.40.0) (2026-12-12)
+
+
+### Features
+
+* **arm:** Flexible scale sets, with or without a scaling profile, that VMs join when created ([#140](https://github.com/parallelworks/squall/issues/140)) ([a10aee7](https://github.com/parallelworks/squall/commit/a10aee70d0ceb64f89c43c17b132c43307575072))
+* **arm:** merge, replace or delete the tags at a group's or resource's scope ([#138](https://github.com/parallelworks/squall/issues/138)) ([86ca985](https://github.com/parallelworks/squall/commit/86ca985f1f7737cc55b077ef0e10287c67b86456))
+* **compute:** graceful shutdown through PENDING_STOP, and PutInstance seeds PENDING_STOP or DEPROVISIONING instances ([#139](https://github.com/parallelworks/squall/issues/139)) ([d2d529f](https://github.com/parallelworks/squall/commit/d2d529f2f00d61401fbc210b517ade9be16181de))
+* **graph:** Microsoft Entra ID client credentials tokens whose roles are the Graph permissions granted ([#143](https://github.com/parallelworks/squall/issues/143)) ([af786de](https://github.com/parallelworks/squall/commit/af786dec502256ce289987d8743358d6cd678457))
+* **iam:** SimulatePrincipalPolicy answers explicitDeny for a principal's Deny statements ([#141](https://github.com/parallelworks/squall/issues/141)) ([d51e6a7](https://github.com/parallelworks/squall/commit/d51e6a72c5dcae915a5e3973fe7d74dd61397d58))
+* **oci:** a deleted VCN or subnet can stay TERMINATED for a while, as OCI shows it ([#142](https://github.com/parallelworks/squall/issues/142)) ([6d6f380](https://github.com/parallelworks/squall/commit/6d6f3807d5503d5d486d349dcff72142d1be89e8))
+
 ## [0.39.0](https://github.com/parallelworks/squall/compare/v0.38.0...v0.39.0) (2026-12-12)
 
 
