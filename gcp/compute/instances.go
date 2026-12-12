@@ -495,7 +495,7 @@ func (s *Server) claimIP(region, addressType, field, ip string) (claim, *apiErro
 	if !taken {
 		return claim{key: key}, nil
 	}
-	if a := s.addressAt(holder); a != nil && a.AddressType == addressType && strings.HasPrefix(holder, region+"/") && len(a.Users) == 0 {
+	if a := s.addressAt(holder); a != nil && a.AddressType == addressType && strings.HasPrefix(holder, region+"/") && len(a.Users) == 0 && a.Status != addressReserving {
 		return claim{key: key, address: a}, nil
 	}
 	return claim{}, invalid("IP address '%s' is already being used by another resource.", addr)
@@ -526,7 +526,7 @@ func (s *Server) storeInstance(zone, region string, inst *Instance, disks []*Dis
 	path := strings.TrimPrefix(inst.SelfLink, selfLinkBase)
 	for _, c := range claims {
 		if c.address != nil {
-			c.address.Status, c.address.Users = "IN_USE", []string{inst.SelfLink}
+			c.address.Status, c.address.Users = addressInUse, []string{inst.SelfLink}
 			continue
 		}
 		s.ipHolders[c.key] = path
@@ -570,7 +570,7 @@ func (s *Server) releaseIPs(inst *Instance, all bool) {
 			delete(s.ipHolders, key)
 		default:
 			if a := s.addressAt(holder); a != nil && slices.Contains(a.Users, inst.SelfLink) {
-				a.Status, a.Users = "RESERVED", nil
+				a.Status, a.Users = addressReserved, nil
 			}
 		}
 	}

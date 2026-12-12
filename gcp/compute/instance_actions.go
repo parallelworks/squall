@@ -306,7 +306,7 @@ func (s *Server) addAccessConfig(inst *Instance, region, nicName string, ac Acce
 	}
 	return change{now: func() {
 		if c.address != nil {
-			c.address.Status, c.address.Users = "IN_USE", []string{inst.SelfLink}
+			c.address.Status, c.address.Users = addressInUse, []string{inst.SelfLink}
 		}
 		nic := &inst.NetworkInterfaces[i]
 		nic.AccessConfigs = append(nic.AccessConfigs, ac)
