@@ -89,7 +89,7 @@ func vpcFields(_ *regionState, v *VPC) func(string) ([]string, bool) {
 			return one(v.DHCPOptionsID), true
 		case "instance-tenancy":
 			return one(v.InstanceTenancy), true
-		case "is-default":
+		case "is-default", "isDefault":
 			return []string{strconv.FormatBool(v.IsDefault)}, true
 		case "state":
 			return []string{statusAvailable}, true

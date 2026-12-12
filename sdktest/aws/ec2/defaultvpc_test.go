@@ -53,6 +53,12 @@ func TestDefaultVPC(t *testing.T) {
 	if out, err := c.DescribeVpcs(ctx, &awsec2.DescribeVpcsInput{Filters: []types.Filter{filter("is-default", "false")}}); err != nil || len(out.Vpcs) != 0 {
 		t.Errorf("nondefault vpcs = %+v, %v", out, err)
 	}
+	for _, value := range []string{"true", "false"} {
+		out, err := c.DescribeVpcs(ctx, &awsec2.DescribeVpcsInput{Filters: []types.Filter{filter("isDefault", value)}})
+		if want := map[string]int{"true": 1, "false": 0}[value]; err != nil || len(out.Vpcs) != want {
+			t.Errorf("vpcs with isDefault=%s = %+v, %v; want %d", value, out, err, want)
+		}
+	}
 	hostnames, err := c.DescribeVpcAttribute(ctx, &awsec2.DescribeVpcAttributeInput{VpcId: aws.String(vpc), Attribute: types.VpcAttributeNameEnableDnsHostnames})
 	if err != nil || !aws.ToBool(hostnames.EnableDnsHostnames.Value) {
 		t.Errorf("dns hostnames = %+v, %v; want on", hostnames, err)
