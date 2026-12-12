@@ -30,9 +30,12 @@
 //   - [WithIdentity] makes the server accept only requests signed with an
 //     API key an [identity.Server] holds, as OCI does, answer others with
 //     401 NotAuthenticated, and refuse a compartment the identity server does
-//     not hold with 404 NotAuthorizedOrNotFound. Without it, signatures are
-//     not checked and any compartment exists. Availability domains are the
-//     identity server's, or Sqll:US-ASHBURN-AD-1 to -3 without one.
+//     not hold with 404 NotAuthorizedOrNotFound. The signed Date header is
+//     not checked against the server's clock, where OCI refuses one more
+//     than five minutes off. Without it, signatures are not checked and any
+//     compartment exists. Availability domains are the identity server's;
+//     without one, three in the server's region, named as OCI names them,
+//     such as Sqll:US-ASHBURN-AD-1 to -3 in us-ashburn-1.
 //   - Shapes are a few common ones, VM.Standard.E4.Flex, VM.Standard.E5.Flex,
 //     VM.Standard3.Flex, VM.Standard.A1.Flex, VM.Standard2.1, VM.Standard2.2,
 //     VM.Standard2.4 and VM.Standard.E2.1.Micro, and those [WithShape] adds.
@@ -47,7 +50,10 @@
 //     the start of the subnet, and, unless the subnet prohibits it or the
 //     request says otherwise, an ephemeral public IP from 150.136.0.0/16. A
 //     hostname label must be unique among the subnet's VNICs, as OCI
-//     requires, and a taken one answers 409 Conflict.
+//     requires, and a taken one answers 409 Conflict; a launch whose
+//     hostnameLabel and createVnicDetails.hostnameLabel differ answers 400. A
+//     launch into, or an address taken in, a subnet that is not AVAILABLE
+//     answers 409 IncorrectState.
 //   - [WithSettleAfter] sets how many reads see a change in progress: a
 //     launched instance PROVISIONING with its VNIC attachment ATTACHING and
 //     no vnicId yet, an instance STOPPING, STARTING or TERMINATING, and a
@@ -63,7 +69,8 @@
 //     Terminating a TERMINATING instance is accepted again; a TERMINATED one
 //     answers 404. An action an instance's state does not allow answers 409
 //     IncorrectState; one that would not change it, such as STOP on a
-//     STOPPED instance, is accepted.
+//     STOPPED or stopping instance, is accepted, but a STOP or RESET of an
+//     instance that is resetting answers 409.
 //   - Deletes are refused with 409 Conflict while something depends on the
 //     resource, as OCI refuses them: a VCN with subnets, gateways, or route
 //     tables or security lists other than its defaults; a subnet with VNICs
@@ -103,8 +110,9 @@
 // /20160918/, such as "instances" or "vcns/{id}". [fault.FailOperation]
 // accepts a launch, create or delete and lets the change fail once it
 // settles: a launched instance ends TERMINATED, a network resource is gone,
-// and a deleted one returns to AVAILABLE; it accepts an instance action that
-// then leaves the instance as it was. It rejects other calls.
+// a VCN with what was made in it while it provisioned, and a deleted one
+// returns to AVAILABLE; it accepts an instance action that then leaves the
+// instance as it was. It rejects other calls.
 //
 // [WithPolicy] grants the caller a set of OCI permissions and refuses a call
 // that needs one it lacks with 404 NotAuthorizedOrNotFound, as OCI does. The
@@ -272,6 +280,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.expire()
+}
+
+// expire drops what sweep drops. The caller holds s.mu.
+func (s *Server) expire() {
 	now := s.now()
 	for id, e := range s.instances {
 		if oci.Expired(e.gone, now) {

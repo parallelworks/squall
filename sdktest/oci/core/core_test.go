@@ -56,12 +56,11 @@ func poll(t *testing.T, what string, done func() bool) {
 	t.Fatalf("%s never happened", what)
 }
 
-var tags = map[string]string{"session-id": "s-1", "network-id": "n-1"}
+var tags = map[string]string{"team": "s-1", "project": "n-1"}
 
-// built is a network as a provisioning service builds one: a VCN whose
-// default DHCP options use the subnet domain, gateways, route tables,
-// security lists and a public and a private subnet in each availability
-// domain.
+// built is a network with internet and NAT access: a VCN whose default DHCP
+// options use the subnet domain, gateways, route tables, security lists and
+// a public and a private subnet in each availability domain.
 type built struct {
 	vcn               core.Vcn
 	igw, nat          string
@@ -155,13 +154,13 @@ func buildNetwork(t *testing.T, c clients, name, cidr string, defined map[string
 	return b
 }
 
-func TestANetworkIsBuiltAndTornDownAsAProvisionerDoes(t *testing.T) {
+func TestANetworkIsBuiltAndTornDownInOrder(t *testing.T) {
 	c := setup(t, ocienv.Options{
-		Identity: []ociidentity.Option{ociidentity.WithTagNamespace(ociidentity.TagNamespace{Name: "billing", Tags: []string{"deployment-id"}})},
+		Identity: []ociidentity.Option{ociidentity.WithTagNamespace(ociidentity.TagNamespace{Name: "billing", Tags: []string{"cost-center"}})},
 		Core:     []ocicore.Option{ocicore.WithSettleAfter(1)},
 	})
 	ctx := t.Context()
-	b := buildNetwork(t, c, "net1", "10.0.0.0/16", map[string]map[string]any{"billing": {"deployment-id": "d-1"}})
+	b := buildNetwork(t, c, "net1", "10.0.0.0/16", map[string]map[string]any{"billing": {"cost-center": "d-1"}})
 	if b.vcn.LifecycleState != core.VcnLifecycleStateProvisioning || b.vcn.DefaultDhcpOptionsId == nil || *b.vcn.VcnDomainName != "net1.oraclevcn.com" {
 		t.Fatalf("vcn = %+v", b.vcn)
 	}
@@ -174,7 +173,7 @@ func TestANetworkIsBuiltAndTornDownAsAProvisionerDoes(t *testing.T) {
 	}
 
 	vcns, err := c.network.ListVcns(ctx, core.ListVcnsRequest{CompartmentId: new(ocienv.Compartment), Limit: new(1)})
-	if err != nil || len(vcns.Items) != 1 || vcns.Items[0].FreeformTags["network-id"] != "n-1" || vcns.Items[0].DefinedTags["billing"]["deployment-id"] != "d-1" {
+	if err != nil || len(vcns.Items) != 1 || vcns.Items[0].FreeformTags["project"] != "n-1" || vcns.Items[0].DefinedTags["billing"]["cost-center"] != "d-1" {
 		t.Fatalf("list vcns = %+v, %v", vcns.Items, err)
 	}
 	_, err = c.network.DeleteVcn(ctx, core.DeleteVcnRequest{VcnId: b.vcn.Id})
@@ -257,7 +256,7 @@ func TestADefinedTagNamespaceThatDoesNotExistIsRefused(t *testing.T) {
 	c := setup(t, ocienv.Options{})
 	_, err := c.network.CreateVcn(t.Context(), core.CreateVcnRequest{
 		CompartmentId: new(ocienv.Compartment), CidrBlocks: []string{"10.0.0.0/16"},
-		DefinedTags: map[string]map[string]any{"billing": {"deployment-id": "d-1"}},
+		DefinedTags: map[string]map[string]any{"billing": {"cost-center": "d-1"}},
 	})
 	se := serviceError(t, err, http.StatusBadRequest, "RelatedResourceNotAuthorizedOrNotFound")
 	if !strings.Contains(strings.ToLower(se.GetMessage()), "tag namespace") {
@@ -438,6 +437,7 @@ func TestAFailedLaunchEndsTerminated(t *testing.T) {
 	faults := fault.New().Add(fault.Rule{Method: "core.instances.launch", Fault: fault.FailOperation(http.StatusInternalServerError)})
 	c := setup(t, ocienv.Options{Core: []ocicore.Option{ocicore.WithFaults(faults), ocicore.WithSettleAfter(1)}})
 	b := buildNetwork(t, c, "net1", "10.0.0.0/16", nil)
+	c.e.Core.Settle()
 	resp, err := launch(t, c, *b.subnets[0].Id, "node-1")
 	if err != nil {
 		t.Fatalf("launch: %v", err)

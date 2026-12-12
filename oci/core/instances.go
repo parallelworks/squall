@@ -225,6 +225,9 @@ func (s *Server) parseLaunch(req launchRequest) (launch, *oci.Error) {
 	if l.subnet == "" {
 		return l, oci.MissingParameter("createVnicDetails.subnetId")
 	}
+	if a, b := deref(l.vnic.HostnameLabel), deref(req.HostnameLabel); a != "" && b != "" && a != b {
+		return l, oci.InvalidParameter("hostnameLabel %q and createVnicDetails.hostnameLabel %q differ.", b, a)
+	}
 	l.hostname = cmpOr(deref(l.vnic.HostnameLabel), deref(req.HostnameLabel))
 	l.inst = Instance{
 		CompartmentID: *req.CompartmentID, DisplayName: deref(req.DisplayName), FreeformTags: req.FreeformTags, DefinedTags: req.DefinedTags,
@@ -269,8 +272,8 @@ func (s *Server) launchInstance(c *oci.Call) (oci.Reply, *oci.Error) {
 	if !ok {
 		return oci.Reply{}, oci.NotFound()
 	}
-	if sn.val.LifecycleState == "TERMINATING" {
-		return oci.Reply{}, terminating("Subnet", l.subnet)
+	if st := sn.val.LifecycleState; st != "AVAILABLE" {
+		return oci.Reply{}, notAvailable("Subnet", l.subnet, st)
 	}
 	if sn.val.AvailabilityDomain != "" && sn.val.AvailabilityDomain != l.inst.AvailabilityDomain {
 		return oci.Reply{}, oci.InvalidParameter("The subnet %s is in the availability domain %s, not %s.", l.subnet, sn.val.AvailabilityDomain, l.inst.AvailabilityDomain)
@@ -415,12 +418,12 @@ func (s *Server) instanceAction(c *oci.Call) (oci.Reply, *oci.Error) {
 	}
 	state := e.val.LifecycleState
 	switch {
-	case slices.Contains(act.noop, state):
+	case slices.Contains(act.noop, state) && (!e.pending.Active() || e.to == act.to):
 		return oci.Reply{Status: http.StatusOK, Body: e.val.clone(), ETag: e.etag}, nil
 	case state != act.from:
 		return oci.Reply{}, oci.IncorrectState("The instance %s is %s; %s needs it %s.", id, state, name, act.from)
 	}
-	e.val.LifecycleState, e.etag = act.during, s.etag()
+	e.val.LifecycleState, e.etag, e.to = act.during, s.etag(), act.to
 	reply := oci.Reply{Status: http.StatusOK, Body: e.val.clone(), ETag: e.etag}
 	e.pending.Begin(s.settleAfter, func() {
 		to := act.to

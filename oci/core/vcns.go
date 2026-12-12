@@ -1,6 +1,7 @@
 package core
 
 import (
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -201,15 +202,34 @@ func addDefault[T any](s *Server, m map[string]*entry[T], build func(Resource) T
 	return r.ID
 }
 
-// dropVcn removes a VCN and its default resources. The caller holds s.mu.
+// dropVcn removes a VCN and everything in it, as when its create fails:
+// its subnets, terminating the instances with VNICs in them, gateways, route
+// tables, security lists and DHCP options. The caller holds s.mu.
 func (s *Server) dropVcn(id string) {
-	v, ok := s.vcns[id]
-	if !ok {
+	if _, ok := s.vcns[id]; !ok {
 		return
 	}
-	delete(s.routeTables, v.val.DefaultRouteTableID)
-	delete(s.securityLists, v.val.DefaultSecurityListID)
-	delete(s.dhcpOptions, v.val.DefaultDhcpOptionsID)
+	for snID, sn := range s.subnets {
+		if sn.val.VcnID != id {
+			continue
+		}
+		for _, a := range s.attachments {
+			if inst, ok := s.instances[a.val.InstanceID]; ok && a.val.SubnetID == snID && inst.val.LifecycleState != "TERMINATED" {
+				inst.pending.Finish()
+				s.terminated(inst)
+			}
+		}
+		s.dropSubnet(snID)
+	}
+	maps.DeleteFunc(s.internetGateways, func(_ string, g *entry[InternetGateway]) bool { return g.val.VcnID == id })
+	for natID, g := range s.natGateways {
+		if g.val.VcnID == id {
+			s.dropNatGateway(natID)
+		}
+	}
+	maps.DeleteFunc(s.routeTables, func(_ string, t *entry[RouteTable]) bool { return t.val.VcnID == id })
+	maps.DeleteFunc(s.securityLists, func(_ string, l *entry[SecurityList]) bool { return l.val.VcnID == id })
+	maps.DeleteFunc(s.dhcpOptions, func(_ string, d *entry[DhcpOptions]) bool { return d.val.VcnID == id })
 	delete(s.vcns, id)
 }
 

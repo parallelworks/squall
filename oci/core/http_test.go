@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/squall/access"
 	"github.com/parallelworks/squall/fault"
@@ -99,7 +100,7 @@ func launchBody(subnet, name string) obj {
 		"createVnicDetails": obj{"subnetId": subnet, "hostnameLabel": name},
 		"sourceDetails":     obj{"sourceType": "image", "imageId": image, "bootVolumeSizeInGBs": 60},
 		"shapeConfig":       obj{"ocpus": 2}, "metadata": obj{"user_data": "IyEvYmluL3NoCg=="},
-		"freeformTags": obj{"session-id": "s1"},
+		"freeformTags": obj{"team": "s1"},
 	}
 }
 
@@ -166,6 +167,13 @@ func TestSubnetsMustFitTheirVcn(t *testing.T) {
 func TestALaunchedInstanceGetsAVnicInItsSubnet(t *testing.T) {
 	s := newServer(core.WithSettleAfter(2))
 	_, _, _, _, public := network(t, s, "10.0.0.0/16", "10.0.0.0/24", false)
+	if r := send(t, s, http.MethodPost, "instances", launchBody(public, "node-1")); r.code != http.StatusConflict || r.obj()["code"] != "IncorrectState" {
+		t.Fatalf("a launch into a PROVISIONING subnet = %d %v, want 409 IncorrectState", r.code, r.body)
+	}
+	if _, err := s.AllocatePrivateIP(core.PrivateIPRequest{SubnetID: public, CompartmentID: compartment}); err == nil || !strings.Contains(err.Error(), "PROVISIONING") {
+		t.Fatalf("an address in a PROVISIONING subnet = %v, want refused", err)
+	}
+	s.Settle()
 	launched := must(t, send(t, s, http.MethodPost, "instances", launchBody(public, "node-1")), http.StatusOK)
 	id := launched.id()
 	if launched.obj()["lifecycleState"] != "PROVISIONING" || launched.header.Get("etag") == "" {
@@ -190,6 +198,13 @@ func TestALaunchedInstanceGetsAVnicInItsSubnet(t *testing.T) {
 	if r.code != http.StatusConflict || !strings.Contains(r.obj()["message"].(string), "hostname label node-1") {
 		t.Errorf("a second node-1 = %d %v, want 409", r.code, r.body)
 	}
+	both := launchBody(public, "node-2")
+	both["hostnameLabel"] = "node-3"
+	if r := send(t, s, http.MethodPost, "instances", both); r.code != http.StatusBadRequest || r.obj()["code"] != "InvalidParameter" {
+		t.Errorf("two hostname labels = %d %v, want 400", r.code, r.body)
+	}
+	both["hostnameLabel"] = "node-2"
+	must(t, send(t, s, http.MethodPost, "instances", both), http.StatusOK)
 	r = send(t, s, http.MethodDelete, "subnets/"+public, nil)
 	if r.code != http.StatusConflict || !strings.Contains(r.obj()["message"].(string), att["vnicId"].(string)) {
 		t.Errorf("delete a subnet with a VNIC = %d %v, want 409", r.code, r.body)
@@ -238,6 +253,16 @@ func TestInstanceActionsAndTermination(t *testing.T) {
 		t.Fatalf("stop while provisioning = %d %v, want 409 IncorrectState", r.code, r.body)
 	}
 	s.Settle()
+	must(t, send(t, s, http.MethodPost, "instances/"+id+"?action=SOFTRESET", nil), http.StatusOK)
+	for _, action := range []string{"STOP", "SOFTSTOP", "RESET"} {
+		if r := send(t, s, http.MethodPost, "instances/"+id+"?action="+action, nil); r.code != http.StatusConflict || r.obj()["code"] != "IncorrectState" {
+			t.Errorf("%s during a reset = %d %v, want 409 IncorrectState", action, r.code, r.body)
+		}
+	}
+	s.Settle()
+	if st := s.Instances()[0].LifecycleState; st != "RUNNING" {
+		t.Fatalf("after the reset = %s", st)
+	}
 	if st := must(t, send(t, s, http.MethodPost, "instances/"+id+"?action=SOFTSTOP", nil), http.StatusOK).obj()["lifecycleState"]; st != "STOPPING" {
 		t.Fatalf("stop = %v", st)
 	}
@@ -294,6 +319,37 @@ func TestIfMatchGuardsUpdates(t *testing.T) {
 	}
 	if r := send(t, s, http.MethodPut, "securityLists/"+sl, rules, "If-Match", etag); r.code != http.StatusPreconditionFailed || r.obj()["code"] != "NoEtagMatch" {
 		t.Errorf("a stale etag = %d %v, want 412", r.code, r.body)
+	}
+}
+
+func TestAFailedVcnCreateTakesWhatWasMadeInIt(t *testing.T) {
+	faults := fault.New().Add(fault.Rule{Method: "core.vcns.create", Nth: 1, Fault: fault.FailOperation(http.StatusInternalServerError)})
+	s := newServer(core.WithFaults(faults), core.WithSettleAfter(-1))
+	vcn, _, _, _, _ := network(t, s, "10.0.0.0/16", "10.0.0.0/24", false)
+	if n := len(s.Subnets()) + len(s.InternetGateways()) + len(s.RouteTables()) + len(s.SecurityLists()) + len(s.DhcpOptions()); n != 7 {
+		t.Fatalf("made in the VCN while it provisions: %d resources, want 7", n)
+	}
+	s.Settle()
+	must(t, send(t, s, http.MethodGet, "vcns/"+vcn, nil), http.StatusNotFound)
+	if n := len(s.Subnets()) + len(s.InternetGateways()) + len(s.RouteTables()) + len(s.SecurityLists()) + len(s.DhcpOptions()); n != 0 {
+		t.Errorf("after the create failed: %d resources left", n)
+	}
+}
+
+func TestTerminatedInstancesAgeOut(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	s := newServer(core.WithClock(func() time.Time { return now }))
+	_, _, _, _, subnet := network(t, s, "10.0.0.0/16", "10.0.0.0/24", false)
+	id := must(t, send(t, s, http.MethodPost, "instances", launchBody(subnet, "node-1")), http.StatusOK).id()
+	must(t, send(t, s, http.MethodDelete, "instances/"+id, nil), http.StatusNoContent)
+	must(t, send(t, s, http.MethodGet, "instances/"+id, nil), http.StatusOK)
+	now = now.Add(59 * time.Minute)
+	if got := s.Instances(); len(got) != 1 || got[0].LifecycleState != "TERMINATED" {
+		t.Fatalf("within the hour = %+v", got)
+	}
+	now = now.Add(2 * time.Minute)
+	if got, atts := s.Instances(), s.VnicAttachments(); len(got) != 0 || len(atts) != 0 {
+		t.Errorf("after the hour = %+v, %+v", got, atts)
 	}
 }
 

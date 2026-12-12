@@ -36,6 +36,8 @@ type entry[T any] struct {
 	pending oci.Pending
 	// gone is when an instance became TERMINATED.
 	gone time.Time
+	// to is the state an instance action in progress ends in.
+	to string
 }
 
 // item is a resource type a list or get serves.

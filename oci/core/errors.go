@@ -13,5 +13,11 @@ func referenced(kind, id, otherKind, other string) *oci.Error {
 
 // terminating refuses a change to a resource on its way out.
 func terminating(kind, id string) *oci.Error {
-	return oci.IncorrectState("The %s %s is TERMINATING.", kind, id)
+	return notAvailable(kind, id, "TERMINATING")
+}
+
+// notAvailable refuses a change that needs a resource AVAILABLE when it is
+// in state.
+func notAvailable(kind, id, state string) *oci.Error {
+	return oci.IncorrectState("The %s %s is %s.", kind, id, state)
 }

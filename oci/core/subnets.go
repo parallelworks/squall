@@ -206,8 +206,8 @@ func (s *Server) AllocatePrivateIP(req PrivateIPRequest) (PrivateIP, error) {
 	if !ok {
 		return PrivateIP{}, oci.RelatedNotFound("The subnet %s does not exist or is not authorized.", req.SubnetID)
 	}
-	if sn.val.LifecycleState == "TERMINATING" {
-		return PrivateIP{}, terminating("Subnet", req.SubnetID)
+	if st := sn.val.LifecycleState; st != "AVAILABLE" {
+		return PrivateIP{}, notAvailable("Subnet", req.SubnetID, st)
 	}
 	if req.AvailabilityDomain != "" && sn.val.AvailabilityDomain != "" && !equalFold(req.AvailabilityDomain, sn.val.AvailabilityDomain) {
 		return PrivateIP{}, oci.InvalidParameter("The subnet %s is in the availability domain %s, not %s.", req.SubnetID, sn.val.AvailabilityDomain, req.AvailabilityDomain)
@@ -333,6 +333,7 @@ func (s *Server) LookupSubnet(id string) (Subnet, bool) {
 func snapshot[T any, P item[T]](s *Server, m map[string]*entry[T]) []T {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.expire()
 	out := make([]T, 0, len(m))
 	for _, id := range sortedKeys(m) {
 		out = append(out, P(&m[id].val).clone())
