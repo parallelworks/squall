@@ -387,7 +387,8 @@ func New(opts ...Option) *Server {
 		"DescribeImages":            {collection("images"), s.describeImages},
 		"RegisterImage":             {s.registerImageTarget, s.registerImage},
 		"DeregisterImage":           {named("ImageId"), s.deregisterImage},
-		"CreateVolume":              {s.createVolumeTarget, s.createVolume},
+		"CreateVolume":              {s.volumeTarget("volumes"), s.createVolume},
+		"CopyVolumes":               {s.volumeTarget("volume-copies"), s.copyVolumes},
 		"DescribeVolumes":           {collection("volumes"), s.describeVolumes},
 		"DeleteVolume":              {named("VolumeId"), s.deleteVolume},
 		"AttachVolume":              {named("VolumeId"), s.attachVolume},
@@ -443,8 +444,9 @@ func New(opts ...Option) *Server {
 		"DescribeTransitGatewayAttachments":    {collection("transit-gateway-attachments"), s.describeTransitGatewayAttachments},
 		"DeleteTransitGatewayVpcAttachment":    {named("TransitGatewayAttachmentId"), s.deleteTransitGatewayVPCAttachment},
 
-		"CreateTags": {named("ResourceId.1"), s.createTags},
-		"DeleteTags": {named("ResourceId.1"), s.deleteTags},
+		"CreateTags":   {named("ResourceId.1"), s.createTags},
+		"DeleteTags":   {named("ResourceId.1"), s.deleteTags},
+		"DescribeTags": {collection("tags"), s.describeTags},
 	}
 	s.createDefaultVPCs()
 	return s
@@ -456,7 +458,15 @@ type call struct {
 	// id is the ID a create call's resource gets, chosen before the call's
 	// fault is decided so the fault can name it.
 	id string
+	// failure, when set, is the error what an asynchronous create starts ends
+	// in, from a fault.ModeFailOperation fault.
+	failure string
 }
+
+// operations are the actions whose effect completes after the call: a
+// fault.ModeFailOperation fault lets the call succeed and the resource it
+// creates end in the error state.
+var operations = map[string]bool{"CreateVolume": true, "CopyVolumes": true, "CreateSnapshot": true, "CopySnapshot": true}
 
 // response is an action's answer. Every response embeds meta.
 type response interface{ setRequestID(id string) }
@@ -503,7 +513,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	f, _ := s.faults.Decide(fault.Call{Method: "ec2." + name, Resource: resource})
-	reject := f.Mode == fault.ModeReject || f.Mode == fault.ModeFailOperation
+	failsLater := f.Mode == fault.ModeFailOperation && operations[name]
+	if failsLater {
+		c.failure = f.ErrorMessage()
+	}
+	reject := f.Mode == fault.ModeReject || f.Mode == fault.ModeFailOperation && !failsLater
 	stub.Serve(w, r, f, reject, "text/xml;charset=UTF-8", func() { writeError(w, requestID, faultError(f)) }, func() (func(), bool) {
 		body, err := a.handle(c)
 		if err != nil {

@@ -433,10 +433,10 @@ func (s *Server) settle(rs *regionState, inst *Instance) {
 		if vol.InstanceID != inst.InstanceID {
 			continue
 		}
-		if vol.DeleteOnTermination {
-			delete(rs.volumes, vol.VolumeID)
-		} else {
-			vol.detach()
+		deleted := vol.DeleteOnTermination
+		vol.detach()
+		if deleted {
+			vol.State = stateDeleted
 		}
 	}
 }
@@ -1344,7 +1344,7 @@ func (s *Server) Settle() {
 			vol.settle()
 		}
 		for _, snap := range rs.snapshots {
-			snap.State, snap.wait = snapshotCompleted, 0
+			snap.settle()
 		}
 		for _, nat := range rs.natGateways {
 			s.settleNAT(rs, nat)
