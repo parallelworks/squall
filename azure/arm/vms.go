@@ -209,6 +209,9 @@ func (s *Server) putVM(c *call) (*reply, *apiError) {
 	} else if err := s.checkVMUpdate(res, b); err != nil {
 		return nil, err
 	}
+	if err := s.checkScaleSet(c, existing, b); err != nil {
+		return nil, err
+	}
 	for i, n := range b.nics {
 		target := s.settled(n.id)
 		if target == nil || target.kind != nicKind {
@@ -282,6 +285,68 @@ func (s *Server) checkVMUpdate(res *resource, b *vmBody) *apiError {
 	if keys, ok := sshKeys(newOS); ok {
 		if old, _ := sshKeys(oldOS); !bytes.Equal(encode(keys), encode(old)) {
 			return changeNotAllowed("linuxConfiguration.ssh.publicKeys")
+		}
+	}
+	return nil
+}
+
+// checkScaleSet checks the Flexible scale set that b's virtualMachineScaleSet
+// names, which a VM joins only when it is created, and keeps the one an
+// update of existing leaves out. The caller holds s.mu.
+func (s *Server) checkScaleSet(c *call, existing *resource, b *vmBody) *apiError {
+	_, given := b.props["virtualMachineScaleSet"]
+	id := refID(b.props, "virtualMachineScaleSet")
+	if existing != nil {
+		old := refID(existing.props, "virtualMachineScaleSet")
+		switch {
+		case !given:
+			if old != "" {
+				b.props["virtualMachineScaleSet"] = existing.props["virtualMachineScaleSet"]
+			}
+			return nil
+		case key(id) == key(old):
+			return nil
+		case old != "" && id != "":
+			return changeNotAllowed("virtualMachineScaleSet.id")
+		case old == "":
+			return unsupported("attaching an existing VM to a scale set is not supported; set virtualMachineScaleSet when creating it")
+		}
+		return unsupported("detaching a VM from its scale set is not supported")
+	}
+	if id == "" {
+		return nil
+	}
+	set := s.settled(id)
+	if set == nil || set.kind != vmssKind {
+		return newError(http.StatusNotFound, "NotFound", "The Virtual Machine Scale Set '%s' referenced by the Virtual Machine does not exist.", id)
+	}
+	if !set.scale.flexible {
+		return newError(http.StatusConflict, "OperationNotAllowed",
+			"This operation is not allowed because referenced Virtual Machine Scale Set '%s' does not have orchestration mode set to 'Flexible'.", set.id)
+	}
+	if spg, ok := boolean(set.props, "singlePlacementGroup"); !ok || spg {
+		return newError(http.StatusBadRequest, "VmssDoesNotSupportAttachingWithSpg",
+			"Virtual Machine Scale Set '%s' does not support attaching an existing Virtual Machine to it because the Virtual Machine Scale Set "+
+				"has single placement group set to true or does not have single placement group explicitly set to false. "+
+				"Please see https://aka.ms/vmo/attachdetach for more information.", set.name)
+	}
+	switch {
+	case !set.inGroup(groupKey(c)):
+		return unsupported("a VM must be in the resource group of its scale set %s", set.id)
+	case set.loc != b.location:
+		return unsupported("a VM must be in the location of its scale set %s", set.id)
+	case b.props["availabilitySet"] != nil:
+		return unsupported("a VM cannot have both an availabilitySet and a virtualMachineScaleSet")
+	}
+	vz, err := strs(b.top, "zones")
+	if err != nil {
+		return err
+	}
+	sz, _ := strs(set.top, "zones")
+	if len(vz) != 0 || len(sz) != 0 {
+		if len(vz) == 0 || len(sz) == 0 || slices.ContainsFunc(vz, func(z string) bool { return !slices.Contains(sz, z) }) {
+			return unsupported("a VM in zones %v cannot join scale set %s in zones %v: "+
+				"a regional VM joins a regional scale set, and a zonal one a scale set in its zone", vz, set.id, sz)
 		}
 	}
 	return nil
@@ -632,10 +697,12 @@ type VirtualMachine struct {
 	PowerState        string
 	NetworkInterfaces []string
 	OSDiskID          string
+	// ScaleSet is the ID of the Flexible scale set the VM is in, if any.
+	ScaleSet string
 }
 
-// VirtualMachines returns the virtual machines the server holds, not
-// counting scale set VMs, ordered by ID.
+// VirtualMachines returns the virtual machines the server holds, those in
+// Flexible scale sets included but not a Uniform scale set's VMs, ordered by ID.
 func (s *Server) VirtualMachines() []VirtualMachine {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -649,6 +716,7 @@ func (s *Server) VirtualMachines() []VirtualMachine {
 		vm := VirtualMachine{
 			ID: res.id, Name: res.name, Location: res.loc, Tags: maps.Clone(res.tags), VMID: res.guid,
 			Size: str(hw, "vmSize"), ProvisioningState: res.state, PowerState: res.vm.power, OSDiskID: refID(disk, "managedDisk"),
+			ScaleSet: refID(res.props, "virtualMachineScaleSet"),
 		}
 		for _, n := range res.vm.nics {
 			vm.NetworkInterfaces = append(vm.NetworkInterfaces, n.id)

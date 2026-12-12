@@ -221,7 +221,7 @@ func (s *Server) deleteRouteTable(c *oci.Call) (oci.Reply, *oci.Error) {
 		if v, ok := s.vcns[t.VcnID]; ok && v.val.DefaultRouteTableID == t.ID {
 			return "Vcn", t.VcnID
 		}
-		if id := first(s.subnets, func(sn *Subnet) bool { return sn.RouteTableID == t.ID }); id != "" {
+		if id := first(s.subnets, func(sn *Subnet) bool { return sn.RouteTableID == t.ID && sn.LifecycleState != "TERMINATED" }); id != "" {
 			return "Subnet", id
 		}
 		return "", ""
@@ -326,7 +326,9 @@ func (s *Server) deleteSecurityList(c *oci.Call) (oci.Reply, *oci.Error) {
 		if v, ok := s.vcns[l.VcnID]; ok && v.val.DefaultSecurityListID == l.ID {
 			return "Vcn", l.VcnID
 		}
-		if id := first(s.subnets, func(sn *Subnet) bool { return slices.Contains(sn.SecurityListIDs, l.ID) }); id != "" {
+		if id := first(s.subnets, func(sn *Subnet) bool {
+			return slices.Contains(sn.SecurityListIDs, l.ID) && sn.LifecycleState != "TERMINATED"
+		}); id != "" {
 			return "Subnet", id
 		}
 		return "", ""

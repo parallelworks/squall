@@ -42,9 +42,9 @@ func (s *Server) checkChild(c *oci.Call, req vcnChild, extra ...string) (*entry[
 		s.mu.Unlock()
 		return nil, oci.NotFound()
 	}
-	if v.val.LifecycleState == "TERMINATING" {
+	if st := v.val.LifecycleState; st == "TERMINATING" || st == "TERMINATED" {
 		s.mu.Unlock()
-		return nil, terminating("Vcn", vcnID)
+		return nil, notAvailable("Vcn", vcnID, st)
 	}
 	return v, nil
 }
@@ -66,11 +66,12 @@ func beginCreate[T any, P item[T]](s *Server, c *oci.Call, e *entry[T], drop fun
 // remove answers the delete of the resource the call's path names in m:
 // refused while dependent names a resource that depends on it, and
 // TERMINATING until it settles, when drop removes it, or returns to its state
-// when a fault fails it. The caller holds s.mu.
+// when a fault fails it. One already TERMINATED answers 404. The caller holds
+// s.mu.
 func remove[T any, P item[T]](s *Server, c *oci.Call, m map[string]*entry[T], kind string, dependent func(*T) (string, string), drop func(id string)) (oci.Reply, *oci.Error) {
 	id := c.R.PathValue("id")
 	e, ok := m[id]
-	if !ok {
+	if !ok || P(&e.val).common().LifecycleState == "TERMINATED" {
 		return oci.Reply{}, oci.NotFound()
 	}
 	if c.Check(s.policy, id, need(c.Method)...) != nil {
@@ -100,6 +101,18 @@ func remove[T any, P item[T]](s *Server, c *oci.Call, m map[string]*entry[T], ki
 		drop(id)
 	})
 	return oci.Reply{Status: http.StatusNoContent}, nil
+}
+
+// finishDelete ends the delete of the VCN or subnet e: drop removes it, at
+// once or, with WithTerminatedNetworksVisible, after it has been TERMINATED
+// for the reads that option allows or until Settle. The caller holds s.mu.
+func finishDelete[T any, P item[T]](s *Server, e *entry[T], drop func()) {
+	if s.terminatedReads == 0 {
+		drop()
+		return
+	}
+	P(&e.val).common().LifecycleState, e.etag = "TERMINATED", s.etag()
+	e.pending.Begin(s.terminatedReads, drop)
 }
 
 // InternetGateway is a VCN's internet gateway.

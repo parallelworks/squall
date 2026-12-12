@@ -227,10 +227,17 @@ func (s *Server) dropVcn(id string) {
 			s.dropNatGateway(natID)
 		}
 	}
+	s.dropDefaults(id)
+	delete(s.vcns, id)
+}
+
+// dropDefaults removes the route tables, security lists and DHCP options in
+// a VCN: its defaults and, when its create fails, any others. The caller
+// holds s.mu.
+func (s *Server) dropDefaults(id string) {
 	maps.DeleteFunc(s.routeTables, func(_ string, t *entry[RouteTable]) bool { return t.val.VcnID == id })
 	maps.DeleteFunc(s.securityLists, func(_ string, l *entry[SecurityList]) bool { return l.val.VcnID == id })
 	maps.DeleteFunc(s.dhcpOptions, func(_ string, d *entry[DhcpOptions]) bool { return d.val.VcnID == id })
-	delete(s.vcns, id)
 }
 
 func defaultIngress(vcnCIDR string) []IngressSecurityRule {
@@ -266,7 +273,7 @@ func (s *Server) deleteVcn(c *oci.Call) (oci.Reply, *oci.Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.vcns[id]
-	if !ok {
+	if !ok || v.val.LifecycleState == "TERMINATED" {
 		return oci.Reply{}, oci.NotFound()
 	}
 	if c.Check(s.policy, id, need(c.Method)...) != nil {
@@ -292,7 +299,8 @@ func (s *Server) deleteVcn(c *oci.Call) (oci.Reply, *oci.Error) {
 			v.val.LifecycleState, v.etag = was, s.etag()
 			return
 		}
-		s.dropVcn(id)
+		s.dropDefaults(id)
+		finishDelete(s, v, func() { delete(s.vcns, id) })
 	})
 	return oci.Reply{Status: http.StatusNoContent}, nil
 }
@@ -318,11 +326,12 @@ func (s *Server) vcnDependent(v *entry[Vcn]) (string, string) {
 	return "", ""
 }
 
-// inVcn returns the OCIDs of the resources in m that are in vcn, sorted.
-func inVcn[T any](m map[string]*entry[T], vcn string, of func(*T) string) []string {
+// inVcn returns the OCIDs of the resources in m that are in vcn, sorted,
+// but for TERMINATED ones, which hold on to nothing.
+func inVcn[T any, P item[T]](m map[string]*entry[T], vcn string, of func(*T) string) []string {
 	var out []string
 	for id, e := range m {
-		if of(&e.val) == vcn {
+		if of(&e.val) == vcn && P(&e.val).common().LifecycleState != "TERMINATED" {
 			out = append(out, id)
 		}
 	}

@@ -35,11 +35,28 @@ func BenchmarkCreateAttachDelete(b *testing.B) {
 
 // BenchmarkSimulateTwoPages simulates 150 actions, which take two pages.
 func BenchmarkSimulateTwoPages(b *testing.B) {
-	const principal = "arn:aws:iam::123456789012:user/ci"
-	s := iam.New(iam.WithPrincipal(principal, access.Allow("ec2:*", "s3:Get*")))
-	first := form("SimulatePrincipalPolicy", "PolicySourceArn", principal)
+	benchmarkSimulateTwoPages(b, func(int) bool { return false }, iam.WithPrincipal(ciUser, access.Allow("ec2:*", "s3:Get*")))
+}
+
+// BenchmarkSimulateTwoPagesWithDenies simulates them for a principal whose
+// inline policy denies every tenth of the actions its grant allows.
+func BenchmarkSimulateTwoPagesWithDenies(b *testing.B) {
+	benchmarkSimulateTwoPages(b, func(i int) bool { return i%10 == 9 },
+		iam.WithPrincipal(ciUser, access.Allow("ec2:*", "s3:Get*")), iam.WithPrincipalPolicy(ciUser, "Guardrails", guardrails))
+}
+
+// benchmarkSimulateTwoPages simulates 150 actions, the ith one denied when
+// denied(i) says so.
+func benchmarkSimulateTwoPages(b *testing.B, denied func(i int) bool, opts ...iam.Option) {
+	b.Helper()
+	s := iam.New(opts...)
+	first := form("SimulatePrincipalPolicy", "PolicySourceArn", ciUser)
 	for i := range 150 {
-		first.Set("ActionNames.member."+strconv.Itoa(i+1), "ec2:Action"+strconv.Itoa(i))
+		name := "ec2:Action" + strconv.Itoa(i)
+		if denied(i) {
+			name = "ec2:TerminateInstances"
+		}
+		first.Set("ActionNames.member."+strconv.Itoa(i+1), name)
 	}
 	second := maps.Clone(first)
 	second.Set("Marker", "MTAw")
