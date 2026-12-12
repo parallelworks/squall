@@ -140,6 +140,77 @@ func TestANetworkComesApartInOrder(t *testing.T) {
 	}
 }
 
+func TestADeletedSubnetIsTerminatedForSomeReads(t *testing.T) {
+	s := newServer(core.WithTerminatedNetworksVisible(2))
+	vcn, _, _, _, subnet := network(t, s, "10.0.0.0/16", "10.0.0.0/24", false)
+	must(t, send(t, s, http.MethodDelete, "subnets/"+subnet, nil), http.StatusNoContent)
+	if st := must(t, send(t, s, http.MethodGet, "subnets/"+subnet, nil), http.StatusOK).obj()["lifecycleState"]; st != "TERMINATED" {
+		t.Fatalf("after the delete = %v, want TERMINATED", st)
+	}
+	again := must(t, send(t, s, http.MethodPost, "subnets", obj{"compartmentId": compartment, "vcnId": vcn, "cidrBlock": "10.0.0.0/24", "dnsLabel": "sub"}), http.StatusOK).id()
+	terminated := "subnets?compartmentId=" + compartment + "&vcnId=" + vcn + "&lifecycleState=TERMINATED"
+	if l := must(t, send(t, s, http.MethodGet, terminated, nil), http.StatusOK).list(); len(l) != 1 || l[0].(obj)["id"] != subnet {
+		t.Fatalf("TERMINATED subnets = %v, want %s", l, subnet)
+	}
+	must(t, send(t, s, http.MethodGet, "subnets/"+subnet, nil), http.StatusNotFound)
+	if l := must(t, send(t, s, http.MethodGet, "subnets?compartmentId="+compartment, nil), http.StatusOK).list(); len(l) != 1 || l[0].(obj)["id"] != again {
+		t.Errorf("subnets once it is gone = %v, want only %s", l, again)
+	}
+}
+
+func TestATerminatedVcnOrSubnetRefusesChanges(t *testing.T) {
+	s := newServer(core.WithTerminatedNetworksVisible(-1))
+	vcn, igw, rt, sl, subnet := network(t, s, "10.0.0.0/16", "10.0.0.0/24", false)
+	must(t, send(t, s, http.MethodDelete, "subnets/"+subnet, nil), http.StatusNoContent)
+	if r := send(t, s, http.MethodDelete, "subnets/"+subnet, nil); r.code != http.StatusNotFound || r.obj()["code"] != "NotAuthorizedOrNotFound" {
+		t.Errorf("delete a TERMINATED subnet = %d %v, want 404", r.code, r.body)
+	}
+	if r := send(t, s, http.MethodPost, "instances", launchBody(subnet, "node-1")); r.code != http.StatusConflict || r.obj()["code"] != "IncorrectState" {
+		t.Errorf("a launch into a TERMINATED subnet = %d %v, want 409 IncorrectState", r.code, r.body)
+	}
+	for _, path := range []string{"routeTables/" + rt, "securityLists/" + sl, "internetGateways/" + igw, "vcns/" + vcn} {
+		must(t, send(t, s, http.MethodDelete, path, nil), http.StatusNoContent)
+	}
+	v := must(t, send(t, s, http.MethodGet, "vcns/"+vcn, nil), http.StatusOK).obj()
+	if v["lifecycleState"] != "TERMINATED" {
+		t.Fatalf("vcn after the delete = %v", v)
+	}
+	if l := must(t, send(t, s, http.MethodGet, "vcns?compartmentId="+compartment+"&lifecycleState=TERMINATED", nil), http.StatusOK).list(); len(l) != 1 {
+		t.Errorf("TERMINATED VCNs = %v", l)
+	}
+	if l := must(t, send(t, s, http.MethodGet, "vcns?compartmentId="+compartment+"&lifecycleState=AVAILABLE", nil), http.StatusOK).list(); len(l) != 0 {
+		t.Errorf("AVAILABLE VCNs = %v", l)
+	}
+	r := send(t, s, http.MethodPost, "subnets", obj{"compartmentId": compartment, "vcnId": vcn, "cidrBlock": "10.0.1.0/24"})
+	if r.code != http.StatusConflict || r.obj()["code"] != "IncorrectState" || !strings.Contains(r.obj()["message"].(string), "TERMINATED") {
+		t.Errorf("a subnet in a TERMINATED VCN = %d %v, want 409 IncorrectState", r.code, r.body)
+	}
+	must(t, send(t, s, http.MethodDelete, "vcns/"+vcn, nil), http.StatusNotFound)
+	for kind, id := range map[string]any{"routeTables": v["defaultRouteTableId"], "securityLists": v["defaultSecurityListId"], "dhcps": v["defaultDhcpOptionsId"]} {
+		must(t, send(t, s, http.MethodGet, fmt.Sprintf("%s/%s", kind, id), nil), http.StatusNotFound)
+	}
+	s.Settle()
+	must(t, send(t, s, http.MethodGet, "vcns/"+vcn, nil), http.StatusNotFound)
+	must(t, send(t, s, http.MethodGet, "subnets/"+subnet, nil), http.StatusNotFound)
+	if len(s.Vcns())+len(s.Subnets()) != 0 {
+		t.Errorf("after settling: %v, %v", s.Vcns(), s.Subnets())
+	}
+}
+
+func TestSettleStepsADeleteThroughTerminated(t *testing.T) {
+	s := newServer(core.WithSettleAfter(-1), core.WithTerminatedNetworksVisible(-1))
+	_, _, _, _, subnet := network(t, s, "10.0.0.0/16", "10.0.0.0/24", false)
+	s.Settle()
+	must(t, send(t, s, http.MethodDelete, "subnets/"+subnet, nil), http.StatusNoContent)
+	for _, want := range []string{"TERMINATING", "TERMINATED"} {
+		if st := must(t, send(t, s, http.MethodGet, "subnets/"+subnet, nil), http.StatusOK).obj()["lifecycleState"]; st != want {
+			t.Fatalf("state = %v, want %s", st, want)
+		}
+		s.Settle()
+	}
+	must(t, send(t, s, http.MethodGet, "subnets/"+subnet, nil), http.StatusNotFound)
+}
+
 func TestSubnetsMustFitTheirVcn(t *testing.T) {
 	s := newServer()
 	vcn, _, _, _, _ := network(t, s, "10.0.0.0/16", "10.0.0.0/24", false)

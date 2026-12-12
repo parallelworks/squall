@@ -252,6 +252,31 @@ func TestANetworkIsBuiltAndTornDownInOrder(t *testing.T) {
 	serviceError(t, err, http.StatusNotFound, "NotAuthorizedOrNotFound")
 }
 
+func TestADeletedSubnetIsTerminatedUntilSettled(t *testing.T) {
+	c := setup(t, ocienv.Options{Core: []ocicore.Option{ocicore.WithTerminatedNetworksVisible(-1)}})
+	ctx := t.Context()
+	b := buildNetwork(t, c, "net1", "10.0.0.0/16", nil)
+	id := b.subnets[0].Id
+	if _, err := c.network.DeleteSubnet(ctx, core.DeleteSubnetRequest{SubnetId: id}); err != nil {
+		t.Fatalf("delete subnet: %v", err)
+	}
+	got, err := c.network.GetSubnet(ctx, core.GetSubnetRequest{SubnetId: id})
+	if err != nil || got.LifecycleState != core.SubnetLifecycleStateTerminated {
+		t.Fatalf("subnet after the delete = %+v, %v", got.Subnet, err)
+	}
+	list, err := c.network.ListSubnets(ctx, core.ListSubnetsRequest{
+		CompartmentId: new(ocienv.Compartment), VcnId: b.vcn.Id, LifecycleState: core.SubnetLifecycleStateTerminated,
+	})
+	if err != nil || len(list.Items) != 1 || *list.Items[0].Id != *id {
+		t.Fatalf("TERMINATED subnets = %+v, %v", list.Items, err)
+	}
+	_, err = c.network.DeleteSubnet(ctx, core.DeleteSubnetRequest{SubnetId: id})
+	serviceError(t, err, http.StatusNotFound, "NotAuthorizedOrNotFound")
+	c.e.Core.Settle()
+	_, err = c.network.GetSubnet(ctx, core.GetSubnetRequest{SubnetId: id})
+	serviceError(t, err, http.StatusNotFound, "NotAuthorizedOrNotFound")
+}
+
 func TestADefinedTagNamespaceThatDoesNotExistIsRefused(t *testing.T) {
 	c := setup(t, ocienv.Options{})
 	_, err := c.network.CreateVcn(t.Context(), core.CreateVcnRequest{
