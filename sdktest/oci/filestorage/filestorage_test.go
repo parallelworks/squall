@@ -76,16 +76,17 @@ func subnet(t *testing.T, c clients, ad string) string {
 	return *sn.Id
 }
 
-// provisioner provisions file systems as a provisioning service does: a file
-// system per session, a mount target shared per availability domain and
-// subnet, and an export of the file system on it.
-type provisioner struct {
+// nfs makes a file system for each team, with a mount target that the
+// file systems in an availability domain and subnet share, and an export of
+// each file system on it; and takes them apart again, the mount target with
+// the last export.
+type nfs struct {
 	c      clients
 	ad     string
 	subnet string
 }
 
-func (p provisioner) fileSystemFor(t *testing.T, session string, ads []string) *filestorage.FileSystemSummary {
+func (p nfs) fileSystemFor(t *testing.T, team string, ads []string) *filestorage.FileSystemSummary {
 	t.Helper()
 	for _, ad := range ads {
 		req := filestorage.ListFileSystemsRequest{CompartmentId: new(ocienv.Compartment), AvailabilityDomain: &ad, Limit: new(1)}
@@ -96,7 +97,7 @@ func (p provisioner) fileSystemFor(t *testing.T, session string, ads []string) *
 			}
 			for i, fs := range resp.Items {
 				if fs.LifecycleState != filestorage.FileSystemSummaryLifecycleStateDeleted && fs.LifecycleState != filestorage.FileSystemSummaryLifecycleStateDeleting &&
-					fs.FreeformTags["session-id"] == session {
+					fs.FreeformTags["team"] == team {
 					return &resp.Items[i]
 				}
 			}
@@ -109,14 +110,14 @@ func (p provisioner) fileSystemFor(t *testing.T, session string, ads []string) *
 	return nil
 }
 
-func (p provisioner) provision(t *testing.T, session string) (fs, mt, ip, export string) {
+func (p nfs) provision(t *testing.T, team string) (fs, mt, ip, export string) {
 	t.Helper()
 	ctx := t.Context()
-	if p.fileSystemFor(t, session, []string{p.ad}) != nil {
-		t.Fatalf("session %s already has a file system", session)
+	if p.fileSystemFor(t, team, []string{p.ad}) != nil {
+		t.Fatalf("team %s already has a file system", team)
 	}
 	created, err := p.c.files.CreateFileSystem(ctx, filestorage.CreateFileSystemRequest{
-		AvailabilityDomain: &p.ad, CompartmentId: new(ocienv.Compartment), DisplayName: new(session), FreeformTags: map[string]string{"session-id": session},
+		AvailabilityDomain: &p.ad, CompartmentId: new(ocienv.Compartment), DisplayName: new(team), FreeformTags: map[string]string{"team": team},
 	})
 	if err != nil || created.LifecycleState != filestorage.FileSystemLifecycleStateCreating {
 		t.Fatalf("create file system = %+v, %v", created.FileSystem, err)
@@ -141,7 +142,7 @@ func (p provisioner) provision(t *testing.T, session string) (fs, mt, ip, export
 	}
 	if mt == "" {
 		resp, err := p.c.files.CreateMountTarget(ctx, filestorage.CreateMountTargetRequest{
-			AvailabilityDomain: &p.ad, CompartmentId: new(ocienv.Compartment), SubnetId: &p.subnet, DisplayName: new("shared-mt"),
+			AvailabilityDomain: &p.ad, CompartmentId: new(ocienv.Compartment), SubnetId: &p.subnet, DisplayName: new("nfs-mt"),
 			FreeformTags: map[string]string{"shared": "true"},
 		})
 		if err != nil {
@@ -168,7 +169,7 @@ func (p provisioner) provision(t *testing.T, session string) (fs, mt, ip, export
 	ip = *addr.IpAddress
 
 	resp, err := p.c.files.CreateExport(ctx, filestorage.CreateExportRequest{
-		ExportSetId: target.ExportSetId, FileSystemId: &fs, Path: new("/" + session),
+		ExportSetId: target.ExportSetId, FileSystemId: &fs, Path: new("/" + team),
 		ExportOptions: []filestorage.ClientOptions{{
 			Source: new("10.0.0.0/16"), Access: filestorage.ClientOptionsAccessWrite, IdentitySquash: filestorage.ClientOptionsIdentitySquashNone,
 		}},
@@ -190,7 +191,7 @@ func (p provisioner) provision(t *testing.T, session string) (fs, mt, ip, export
 	return fs, mt, ip, export
 }
 
-func (p provisioner) remove(t *testing.T, session string) {
+func (p nfs) remove(t *testing.T, team string) {
 	t.Helper()
 	ctx := t.Context()
 	ads, err := p.c.ids.ListAvailabilityDomains(ctx, identity.ListAvailabilityDomainsRequest{CompartmentId: new(ocienv.Compartment)})
@@ -201,9 +202,9 @@ func (p provisioner) remove(t *testing.T, session string) {
 	for _, ad := range ads.Items {
 		names = append(names, *ad.Name)
 	}
-	fs := p.fileSystemFor(t, session, names)
+	fs := p.fileSystemFor(t, team, names)
 	if fs == nil {
-		t.Fatalf("no file system for %s", session)
+		t.Fatalf("no file system for %s", team)
 	}
 	exports, err := p.c.files.ListExports(ctx, filestorage.ListExportsRequest{CompartmentId: new(ocienv.Compartment), FileSystemId: fs.Id})
 	if err != nil || len(exports.Items) == 0 {
@@ -255,7 +256,7 @@ func (p provisioner) remove(t *testing.T, session string) {
 
 func TestFileSystemsShareAMountTargetUntilTheLastGoes(t *testing.T) {
 	c := setup(t)
-	p := provisioner{c: c, ad: ocienv.AD(1), subnet: subnet(t, c, "")}
+	p := nfs{c: c, ad: ocienv.AD(1), subnet: subnet(t, c, "")}
 	fs1, mt1, ip1, _ := p.provision(t, "s-1")
 	fs2, mt2, ip2, _ := p.provision(t, "s-2")
 	if mt1 != mt2 || ip1 != ip2 || ip1 != "10.0.4.2" || fs1 == fs2 {
@@ -292,18 +293,18 @@ func TestAMountTargetNeedsASubnetInItsAvailabilityDomain(t *testing.T) {
 	serviceError(t, err, http.StatusBadRequest, "RelatedResourceNotAuthorizedOrNotFound")
 }
 
-func TestAMountTargetIsAdoptedByUpdatingItsTags(t *testing.T) {
+func TestMountTargetTagsUpdate(t *testing.T) {
 	c := setup(t)
 	sn := subnet(t, c, "")
 	created, err := c.files.CreateMountTarget(t.Context(), filestorage.CreateMountTargetRequest{
-		AvailabilityDomain: new(ocienv.AD(1)), CompartmentId: new(ocienv.Compartment), SubnetId: &sn, FreeformTags: map[string]string{"organization-id": "o"},
+		AvailabilityDomain: new(ocienv.AD(1)), CompartmentId: new(ocienv.Compartment), SubnetId: &sn, FreeformTags: map[string]string{"department": "o"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.e.FileStorage.Settle()
 	updated, err := c.files.UpdateMountTarget(t.Context(), filestorage.UpdateMountTargetRequest{
-		MountTargetId: created.Id, FreeformTags: map[string]string{"organization-id": "o", "shared": "true"},
+		MountTargetId: created.Id, FreeformTags: map[string]string{"department": "o", "shared": "true"},
 	})
 	if err != nil || updated.FreeformTags["shared"] != "true" || updated.LifecycleState != filestorage.MountTargetLifecycleStateActive {
 		t.Fatalf("update = %+v, %v", updated.MountTarget, err)

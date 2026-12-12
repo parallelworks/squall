@@ -200,7 +200,7 @@ type exportSummary struct {
 }
 
 func (s *Server) listExports(c *oci.Call) (oci.Reply, *oci.Error) {
-	lq, err := parseList(c, false, "PATH", []string{"CREATING", "ACTIVE", "DELETING", "DELETED"}, "exportSetId", "fileSystemId")
+	lq, err := parseList(c, false, "PATH", states, "exportSetId", "fileSystemId")
 	if err != nil {
 		return oci.Reply{}, err
 	}

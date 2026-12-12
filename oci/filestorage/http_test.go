@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/squall/access"
 	"github.com/parallelworks/squall/fault"
@@ -77,14 +78,14 @@ func subnet(tb testing.TB, n *core.Server) string {
 func fileSystem(tb testing.TB, s *filestorage.Server, name string) string {
 	tb.Helper()
 	return must(tb, send(tb, s, http.MethodPost, "/20171215/fileSystems", obj{
-		"compartmentId": compartment, "availabilityDomain": ad, "displayName": name, "freeformTags": obj{"session-id": name},
+		"compartmentId": compartment, "availabilityDomain": ad, "displayName": name, "freeformTags": obj{"team": name},
 	}), http.StatusOK).id()
 }
 
 func mountTarget(tb testing.TB, s *filestorage.Server, sn string) response {
 	tb.Helper()
 	return must(tb, send(tb, s, http.MethodPost, "/20171215/mountTargets", obj{
-		"compartmentId": compartment, "availabilityDomain": ad, "subnetId": sn, "displayName": "shared-mt",
+		"compartmentId": compartment, "availabilityDomain": ad, "subnetId": sn, "displayName": "nfs-mt",
 		"freeformTags": obj{"shared": "true"},
 	}), http.StatusOK)
 }
@@ -199,8 +200,8 @@ func TestUpdateMountTargetTags(t *testing.T) {
 	s := filestorage.New()
 	mt := mountTarget(t, s, "ocid1.subnet.oc1.iad.any")
 	etag := must(t, send(t, s, http.MethodGet, "/20171215/mountTargets/"+mt.id(), nil), http.StatusOK).header.Get("etag")
-	updated := must(t, send(t, s, http.MethodPut, "/20171215/mountTargets/"+mt.id(), obj{"freeformTags": obj{"shared": "true", "org": "o"}}, "If-Match", etag), http.StatusOK)
-	if updated.obj()["freeformTags"].(obj)["org"] != "o" {
+	updated := must(t, send(t, s, http.MethodPut, "/20171215/mountTargets/"+mt.id(), obj{"freeformTags": obj{"shared": "true", "department": "o"}}, "If-Match", etag), http.StatusOK)
+	if updated.obj()["freeformTags"].(obj)["department"] != "o" {
 		t.Fatalf("update = %v", updated.body)
 	}
 	if r := send(t, s, http.MethodPut, "/20171215/mountTargets/"+mt.id(), obj{"freeformTags": obj{}}, "If-Match", etag); r.code != http.StatusPreconditionFailed {
@@ -225,6 +226,25 @@ func TestAFailedCreateEndsFailedAndGivesBackItsAddress(t *testing.T) {
 	}
 	if ip := mountTarget(t, s, sn).obj()["privateIpIds"].([]any)[0].(string); ip == mt.obj()["privateIpIds"].([]any)[0].(string) {
 		t.Errorf("the second mount target reuses the OCID %s", ip)
+	}
+}
+
+func TestDeletedResourcesAgeOut(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	s := filestorage.New(filestorage.WithClock(func() time.Time { return now }))
+	fs := fileSystem(t, s, "fs")
+	set := mountTarget(t, s, "ocid1.subnet.oc1.iad.any").str("exportSetId")
+	ex := must(t, export(t, s, set, fs, "/fs"), http.StatusOK).id()
+	must(t, send(t, s, http.MethodDelete, "/20171215/exports/"+ex, nil), http.StatusNoContent)
+	must(t, send(t, s, http.MethodDelete, "/20171215/fileSystems/"+fs, nil), http.StatusNoContent)
+	must(t, send(t, s, http.MethodGet, "/20171215/fileSystems/"+fs, nil), http.StatusOK)
+	now = now.Add(59 * time.Minute)
+	if got := s.FileSystems(); len(got) != 1 || got[0].LifecycleState != "DELETED" || len(s.Exports()) != 1 {
+		t.Fatalf("within the hour = %+v, %+v", got, s.Exports())
+	}
+	now = now.Add(2 * time.Minute)
+	if len(s.FileSystems()) != 0 || len(s.Exports()) != 0 || len(s.MountTargets()) != 1 {
+		t.Errorf("after the hour = %+v, %+v, %+v", s.FileSystems(), s.Exports(), s.MountTargets())
 	}
 }
 

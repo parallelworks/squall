@@ -24,10 +24,13 @@
 //   - [WithIdentity] makes the server accept only requests signed with an
 //     API key an [identity.Server] holds, as OCI does, answer others with
 //     401 NotAuthenticated, and refuse a compartment the identity server does
-//     not hold with 404 NotAuthorizedOrNotFound. Without it, signatures are
-//     not checked and any compartment exists. Availability domains are the
-//     identity server's, or Sqll:US-ASHBURN-AD-1 to -3 without one; another
-//     answers 400 InvalidParameter.
+//     not hold with 404 NotAuthorizedOrNotFound. The signed Date header is
+//     not checked against the server's clock, where OCI refuses one more
+//     than five minutes off. Without it, signatures are not checked and any
+//     compartment exists. Availability domains are the identity server's;
+//     without one, three in the server's region, named as OCI names them,
+//     such as Sqll:US-ASHBURN-AD-1 to -3 in us-ashburn-1. Another answers 400
+//     InvalidParameter.
 //   - With [WithNetwork], a mount target's subnet must exist on the core
 //     server and be in the mount target's availability domain, if it has
 //     one, and the mount target holds a private IP there, the lowest free one
@@ -233,6 +236,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.expire()
+}
+
+// expire drops what sweep drops. The caller holds s.mu.
+func (s *Server) expire() {
 	now := s.now()
 	maps.DeleteFunc(s.fileSystems, func(_ string, e *entry[FileSystem]) bool { return oci.Expired(e.gone, now) })
 	maps.DeleteFunc(s.mountTargets, func(_ string, e *entry[MountTarget]) bool { return oci.Expired(e.gone, now) })
@@ -426,13 +434,14 @@ func (s *Server) remove(c *oci.Call, l lifecycle, gone func()) (oci.Reply, *oci.
 }
 
 // FileSystems returns every file system, sorted by OCID, as a get would show
-// it now.
+// it now: one DELETED longer than OCI lists it is gone.
 func (s *Server) FileSystems() []FileSystem { return snapshot(s, s.fileSystems) }
 
-// MountTargets returns every mount target, sorted by OCID.
+// MountTargets returns every mount target, sorted by OCID, as a get would
+// show it now.
 func (s *Server) MountTargets() []MountTarget { return snapshot(s, s.mountTargets) }
 
-// Exports returns every export, sorted by OCID.
+// Exports returns every export, sorted by OCID, as a get would show it now.
 func (s *Server) Exports() []Export { return snapshot(s, s.exports) }
 
 type cloner[T any] interface {
@@ -443,6 +452,7 @@ type cloner[T any] interface {
 func snapshot[T any, P cloner[T]](s *Server, m map[string]*entry[T]) []T {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.expire()
 	out := make([]T, 0, len(m))
 	for _, id := range slices.Sorted(maps.Keys(m)) {
 		out = append(out, P(&m[id].val).clone())
