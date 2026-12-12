@@ -36,7 +36,7 @@ func newClient(t *testing.T, s *efs.Server, region string) *awsefs.Client {
 	})
 }
 
-// newServer returns a server whose VPC vpc-1 has subnets in us-east-1a (two of them) and us-east-1b, and whose VPC vpc-2 has one in us-east-1c.
+// newServer returns a server whose VPC vpc-1 has subnets in us-east-1a (two of them), us-east-1b and us-east-1d, and whose VPC vpc-2 has one in us-east-1c.
 func newServer(t *testing.T, opts ...efs.Option) *efs.Server {
 	t.Helper()
 	s := efs.New(opts...)
@@ -45,6 +45,7 @@ func newServer(t *testing.T, opts ...efs.Option) *efs.Server {
 		{SubnetID: "subnet-a2", VPCID: "vpc-1", CIDRBlock: "10.0.2.0/24", AvailabilityZone: "us-east-1a", AvailabilityZoneID: "use1-az1"},
 		{SubnetID: "subnet-b", VPCID: "vpc-1", CIDRBlock: "10.0.1.0/24", AvailabilityZone: "us-east-1b", AvailabilityZoneID: "use1-az2"},
 		{SubnetID: "subnet-c", VPCID: "vpc-2", CIDRBlock: "10.1.0.0/24", AvailabilityZone: "us-east-1c", AvailabilityZoneID: "use1-az3"},
+		{SubnetID: "subnet-d", VPCID: "vpc-1", CIDRBlock: "10.0.3.0/24", AvailabilityZone: "us-east-1d", AvailabilityZoneID: "use1-az4"},
 	} {
 		if err := s.PutSubnet(region, sub); err != nil {
 			t.Fatal(err)
@@ -72,6 +73,20 @@ func describeFileSystem(t *testing.T, c *awsefs.Client, id string) types.FileSys
 		t.Fatalf("describe %s = %+v", id, out.FileSystems)
 	}
 	return out.FileSystems[0]
+}
+
+// byToken returns the IDs of the file systems DescribeFileSystems finds by token.
+func byToken(t *testing.T, c *awsefs.Client, token string) []string {
+	t.Helper()
+	out, err := c.DescribeFileSystems(t.Context(), &awsefs.DescribeFileSystemsInput{CreationToken: aws.String(token)})
+	if err != nil {
+		t.Fatalf("describe by token %s: %v", token, err)
+	}
+	var ids []string
+	for _, fs := range out.FileSystems {
+		ids = append(ids, aws.ToString(fs.FileSystemId))
+	}
+	return ids
 }
 
 // availableFileSystem creates a file system and describes it, which makes it available.
@@ -112,12 +127,12 @@ func mountTargets(t *testing.T, c *awsefs.Client, fsID string) []types.MountTarg
 func TestCreateFileSystemIsIdempotentByCreationToken(t *testing.T) {
 	c := newClient(t, newServer(t), region)
 	in := &awsefs.CreateFileSystemInput{
-		CreationToken:                aws.String("session-1"),
+		CreationToken:                aws.String("token-1"),
 		PerformanceMode:              types.PerformanceModeGeneralPurpose,
 		ThroughputMode:               types.ThroughputModeProvisioned,
 		ProvisionedThroughputInMibps: aws.Float64(64),
 		Encrypted:                    aws.Bool(true),
-		Tags:                         []types.Tag{{Key: aws.String("Name"), Value: aws.String("scratch")}, {Key: aws.String("SessionID"), Value: aws.String("session-1")}},
+		Tags:                         []types.Tag{{Key: aws.String("Name"), Value: aws.String("scratch")}, {Key: aws.String("Owner"), Value: aws.String("team-a")}},
 	}
 	out, err := c.CreateFileSystem(t.Context(), in)
 	if err != nil {
@@ -128,7 +143,7 @@ func TestCreateFileSystemIsIdempotentByCreationToken(t *testing.T) {
 		aws.ToFloat64(out.ProvisionedThroughputInMibps) != 64 || !aws.ToBool(out.Encrypted) || aws.ToString(out.KmsKeyId) == "" ||
 		aws.ToString(out.Name) != "scratch" || aws.ToString(out.OwnerId) != "123456789012" || out.CreationTime == nil || out.CreationTime.IsZero() ||
 		aws.ToString(out.FileSystemArn) != "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/"+id ||
-		out.SizeInBytes == nil || out.SizeInBytes.Value == 0 || len(out.Tags) != 2 || aws.ToString(out.CreationToken) != "session-1" {
+		out.SizeInBytes == nil || out.SizeInBytes.Value == 0 || len(out.Tags) != 2 || aws.ToString(out.CreationToken) != "token-1" {
 		t.Fatalf("create = %+v", out)
 	}
 
@@ -195,7 +210,7 @@ func TestDescribeFileSystems(t *testing.T) {
 
 func TestMountTargets(t *testing.T) {
 	c := newClient(t, newServer(t), region)
-	id := availableFileSystem(t, c, "session-1")
+	id := availableFileSystem(t, c, "token-1")
 
 	a := createMountTarget(t, c, id, "subnet-a")
 	if a.LifeCycleState != types.LifeCycleStateCreating || aws.ToString(a.IpAddress) != "10.0.0.4" || aws.ToString(a.AvailabilityZoneName) != "us-east-1a" ||
@@ -249,10 +264,40 @@ func TestMountTargets(t *testing.T) {
 	}
 }
 
+func TestMountTargetsInPages(t *testing.T) {
+	c := newClient(t, newServer(t), region)
+	id := availableFileSystem(t, c, "token-1")
+	var want []string
+	for _, subnet := range []string{"subnet-a", "subnet-b", "subnet-d"} {
+		want = append(want, aws.ToString(createMountTarget(t, c, id, subnet).MountTargetId))
+	}
+	var got, zones, markers []string
+	p := awsefs.NewDescribeMountTargetsPaginator(c, &awsefs.DescribeMountTargetsInput{FileSystemId: aws.String(id)},
+		func(o *awsefs.DescribeMountTargetsPaginatorOptions) { o.Limit = 1 })
+	for p.HasMorePages() {
+		page, err := p.NextPage(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.MountTargets) != 1 {
+			t.Fatalf("page %d = %+v, want one mount target", len(got)+1, page.MountTargets)
+		}
+		got = append(got, aws.ToString(page.MountTargets[0].MountTargetId))
+		zones = append(zones, aws.ToString(page.MountTargets[0].AvailabilityZoneName))
+		markers = append(markers, aws.ToString(page.Marker))
+	}
+	if !slices.Equal(got, want) || !slices.Equal(zones, []string{"us-east-1a", "us-east-1b", "us-east-1d"}) {
+		t.Fatalf("paged mount targets = %v in %v, want %v", got, zones, want)
+	}
+	if markers[0] != "" || markers[1] == "" || markers[2] == "" || markers[1] == markers[2] {
+		t.Fatalf("markers = %q, want none on the first page and a distinct one on each later page", markers)
+	}
+}
+
 func TestDeleteFileSystemWaitsForItsMountTargets(t *testing.T) {
 	s := newServer(t, efs.WithSettleAfter(1))
 	c := newClient(t, s, region)
-	id := createFileSystem(t, c, "session-1")
+	id := createFileSystem(t, c, "token-1")
 	describeFileSystem(t, c, id)
 	if fs := describeFileSystem(t, c, id); fs.LifeCycleState != types.LifeCycleStateAvailable {
 		t.Fatalf("file system is %s", fs.LifeCycleState)
@@ -294,15 +339,19 @@ func TestDeleteFileSystemWaitsForItsMountTargets(t *testing.T) {
 	if _, ok := errors.AsType[*types.FileSystemNotFound](err); !ok {
 		t.Fatalf("describe after deleting = %v, want FileSystemNotFound", err)
 	}
-	if again := createFileSystem(t, c, "session-1"); again == id {
-		t.Fatalf("a create with a freed token returned the deleted file system %s", id)
+	if got := byToken(t, c, "token-1"); len(got) != 0 {
+		t.Fatalf("the deleted file system's token still finds %v", got)
+	}
+	again := createFileSystem(t, c, "token-1")
+	if got := byToken(t, c, "token-1"); !slices.Equal(got, []string{again}) {
+		t.Fatalf("the freed token finds %v, want the new file system %s", got, again)
 	}
 }
 
 func TestLifecycleHeldUntilSettle(t *testing.T) {
 	s := newServer(t, efs.WithSettleAfter(-1))
 	c := newClient(t, s, region)
-	id := createFileSystem(t, c, "session-1")
+	id := createFileSystem(t, c, "token-1")
 	if fs := describeFileSystem(t, c, id); fs.LifeCycleState != types.LifeCycleStateCreating {
 		t.Fatalf("held file system is %s", fs.LifeCycleState)
 	}
@@ -336,14 +385,14 @@ func TestFailedCreatesEndInError(t *testing.T) {
 		fault.Rule{Method: "efs.CreateMountTarget", Nth: 1, Fault: fault.FailOperation(http.StatusInternalServerError).WithMessage("no interface")},
 	)
 	c := newClient(t, newServer(t, efs.WithFaults(faults)), region)
-	id := availableFileSystem(t, c, "session-1")
+	id := availableFileSystem(t, c, "token-1")
 	mt := createMountTarget(t, c, id, "subnet-a")
 	got := mountTargets(t, c, id)
 	if len(got) != 1 || got[0].LifeCycleState != types.LifeCycleStateError || aws.ToString(got[0].StatusMessage) != "no interface" ||
 		aws.ToString(got[0].MountTargetId) != aws.ToString(mt.MountTargetId) {
 		t.Fatalf("failed mount target = %+v", got)
 	}
-	other := createFileSystem(t, c, "session-2")
+	other := createFileSystem(t, c, "token-2")
 	if fs := describeFileSystem(t, c, other); fs.LifeCycleState != types.LifeCycleStateError {
 		t.Fatalf("failed file system is %s", fs.LifeCycleState)
 	}
@@ -362,7 +411,7 @@ func TestLostCreatesAreFoundAgain(t *testing.T) {
 	)
 	s := newServer(t, efs.WithFaults(faults))
 	c := newClient(t, s, region)
-	in := &awsefs.CreateFileSystemInput{CreationToken: aws.String("session-1"), Tags: []types.Tag{{Key: aws.String("SessionID"), Value: aws.String("session-1")}}}
+	in := &awsefs.CreateFileSystemInput{CreationToken: aws.String("token-1"), Tags: []types.Tag{{Key: aws.String("Owner"), Value: aws.String("team-a")}}}
 	if _, err := c.CreateFileSystem(t.Context(), in); err == nil {
 		t.Fatal("the lost create succeeded")
 	}
@@ -373,7 +422,7 @@ func TestLostCreatesAreFoundAgain(t *testing.T) {
 	}
 	id := aws.ToString(exists.FileSystemId)
 	if fs := describeFileSystem(t, c, id); fs.LifeCycleState != types.LifeCycleStateAvailable || len(fs.Tags) != 1 {
-		t.Fatalf("adopted file system = %+v", fs)
+		t.Fatalf("the lost create's file system = %+v", fs)
 	}
 	if _, err := c.CreateMountTarget(t.Context(), &awsefs.CreateMountTargetInput{FileSystemId: aws.String(id), SubnetId: aws.String("subnet-a")}); err == nil {
 		t.Fatal("the lost mount target create succeeded")
@@ -389,7 +438,7 @@ func TestLostCreatesAreFoundAgain(t *testing.T) {
 
 func TestTags(t *testing.T) {
 	c := newClient(t, newServer(t), region)
-	id := createFileSystem(t, c, "session-1")
+	id := createFileSystem(t, c, "token-1")
 	arn := "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/" + id
 	if _, err := c.TagResource(t.Context(), &awsefs.TagResourceInput{ResourceId: aws.String(id), Tags: []types.Tag{
 		{Key: aws.String("b"), Value: aws.String("2")}, {Key: aws.String("a"), Value: aws.String("1")},
@@ -446,13 +495,17 @@ func TestTags(t *testing.T) {
 func TestRegionsKeepTheirOwnFileSystems(t *testing.T) {
 	s := newServer(t)
 	east, west := newClient(t, s, region), newClient(t, s, "us-west-2")
-	id := createFileSystem(t, east, "session-1")
+	id := createFileSystem(t, east, "token-1")
 	_, err := west.DescribeFileSystems(t.Context(), &awsefs.DescribeFileSystemsInput{FileSystemId: aws.String(id)})
 	if _, ok := errors.AsType[*types.FileSystemNotFound](err); !ok {
 		t.Fatalf("describe in another region = %v, want FileSystemNotFound", err)
 	}
-	if other := createFileSystem(t, west, "session-1"); other == id {
-		t.Fatal("the creation token was shared across regions")
+	other := createFileSystem(t, west, "token-1")
+	if got := byToken(t, west, "token-1"); !slices.Equal(got, []string{other}) {
+		t.Fatalf("the token in us-west-2 finds %v, want %s", got, other)
+	}
+	if got := byToken(t, east, "token-1"); !slices.Equal(got, []string{id}) {
+		t.Fatalf("the token in us-east-1 finds %v, want %s", got, id)
 	}
 	_, err = west.CreateMountTarget(t.Context(), &awsefs.CreateMountTargetInput{FileSystemId: aws.String(availableFileSystem(t, west, "w")), SubnetId: aws.String("subnet-a")})
 	if _, ok := errors.AsType[*types.SubnetNotFound](err); !ok {

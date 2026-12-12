@@ -15,9 +15,9 @@ import (
 // The first create takes effect but its response is lost, so the caller sees
 // an error even though the file system now exists. Creating it again with the
 // same creation token fails with FileSystemAlreadyExists, which carries the
-// ID of the file system the first call made, so code under test can adopt it
-// rather than leak it. Real tests point the official SDK at srv.URL with its
-// base endpoint setting.
+// ID of the file system the first call made, as the EFS API reference
+// describes for retries. Real tests point the official SDK at srv.URL with
+// its base endpoint setting.
 func Example() {
 	faults := fault.New().Add(fault.Rule{Method: "efs.CreateFileSystem", Nth: 1, Fault: fault.LoseResponse()})
 	s := efs.New(efs.WithFaults(faults))
@@ -26,7 +26,7 @@ func Example() {
 
 	create := func() (int, []byte, error) {
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/2015-02-01/file-systems",
-			strings.NewReader(`{"CreationToken": "session-1", "ThroughputMode": "elastic", "Encrypted": true}`))
+			strings.NewReader(`{"CreationToken": "token-1", "ThroughputMode": "elastic", "Encrypted": true}`))
 		req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/elasticfilesystem/aws4_request")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -58,6 +58,6 @@ func Example() {
 	// Output:
 	// create failed: true
 	// create again: 409 FileSystemAlreadyExists fs-00000000000000001
-	// file system exists: fs-00000000000000001 session-1 elastic creating
+	// file system exists: fs-00000000000000001 token-1 elastic creating
 	// #1 efs.CreateFileSystem us-east-1/fs-00000000000000001: lose response
 }

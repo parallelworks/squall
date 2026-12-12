@@ -20,7 +20,7 @@ func TestPolicyNeedsTagResourceToTagOnCreate(t *testing.T) {
 	c := newClient(t, newServer(t, efs.WithPolicy(policy)), region)
 
 	_, err := c.CreateFileSystem(t.Context(), &awsefs.CreateFileSystemInput{
-		CreationToken: aws.String("session-1"), Tags: []types.Tag{{Key: aws.String("SessionID"), Value: aws.String("session-1")}},
+		CreationToken: aws.String("token-1"), Tags: []types.Tag{{Key: aws.String("Owner"), Value: aws.String("team-a")}},
 	})
 	if sdkerr.AWSCode(err) != "AccessDeniedException" || sdkerr.AWSStatus(err) != http.StatusForbidden || !strings.Contains(err.Error(), "elasticfilesystem:TagResource") {
 		t.Fatalf("tagged create = %v, want 403 AccessDeniedException naming elasticfilesystem:TagResource", err)
@@ -29,7 +29,7 @@ func TestPolicyNeedsTagResourceToTagOnCreate(t *testing.T) {
 	if err != nil || len(out.FileSystems) != 0 {
 		t.Fatalf("describe = %+v, %v; a refused create made a file system", out, err)
 	}
-	createFileSystem(t, c, "session-1")
+	createFileSystem(t, c, "token-1")
 
 	if got := policy.Unused(); len(got) != 0 {
 		t.Errorf("Unused() = %v, want none", got)
@@ -43,7 +43,7 @@ func TestPolicyNeedsTagResourceToTagOnCreate(t *testing.T) {
 func TestPolicyNeedsEC2ActionsForMountTargets(t *testing.T) {
 	policy := access.Allow("elasticfilesystem:*", "ec2:DescribeSubnets", "ec2:DescribeNetworkInterfaces")
 	c := newClient(t, newServer(t, efs.WithPolicy(policy)), region)
-	id := availableFileSystem(t, c, "session-1")
+	id := availableFileSystem(t, c, "token-1")
 
 	_, err := c.CreateMountTarget(t.Context(), &awsefs.CreateMountTargetInput{FileSystemId: aws.String(id), SubnetId: aws.String("subnet-a")})
 	if sdkerr.AWSCode(err) != "AccessDeniedException" || !strings.Contains(err.Error(), "ec2:CreateNetworkInterface") {

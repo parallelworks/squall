@@ -18,8 +18,9 @@ import (
 // The first create takes effect but its response is lost. With retries off
 // the caller sees an error, and creating it again with the same creation
 // token fails with FileSystemAlreadyExists, which names the file system the
-// first call made. Code under test adopts it, waits for it to become
-// available and gives it a mount target in a subnet the test set up.
+// first call made, as the EFS API reference describes for retries. The file
+// system is available by the first describe, and takes a mount target in a
+// subnet the test set up.
 func Example() {
 	ctx := context.Background()
 	faults := fault.New().Add(fault.Rule{Method: "efs.CreateFileSystem", Nth: 1, Fault: fault.LoseResponse()})
@@ -37,7 +38,7 @@ func Example() {
 		Credentials:      credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""),
 		RetryMaxAttempts: 1,
 	})
-	in := &awsefs.CreateFileSystemInput{CreationToken: aws.String("session-1"), ThroughputMode: types.ThroughputModeElastic, Encrypted: aws.Bool(true)}
+	in := &awsefs.CreateFileSystemInput{CreationToken: aws.String("token-1"), ThroughputMode: types.ThroughputModeElastic, Encrypted: aws.Bool(true)}
 	_, err := client.CreateFileSystem(ctx, in)
 	fmt.Println("create failed:", err != nil)
 	_, err = client.CreateFileSystem(ctx, in)
