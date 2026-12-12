@@ -100,10 +100,14 @@ A lost response breaks the connection before the response header is complete,
 whatever the method, so the client gets an error even when it reads only the
 status, as it would from a connection lost after the server applied the call.
 Over HTTP/1.1 the client reads an unexpected EOF, which client libraries treat
-as a network error and may retry, and over HTTP/2 the stream is reset. Served
-in-process, through `ServeHTTP` with an `httptest.ResponseRecorder`, a stand-in
-panics with `http.ErrAbortHandler` instead; an in-process transport recovers it
-and returns a transport error.
+as a network error and may retry, and over HTTP/2 the stream is reset.
+Middleware that wraps a stand-in's `ResponseWriter` must let
+`http.ResponseController` reach the connection with an `Unwrap` method;
+otherwise the connection closes with nothing written, and the client may
+silently retry an idempotent call on a reused connection, applying it twice.
+Served in-process, through `ServeHTTP` with an `httptest.ResponseRecorder`, a
+stand-in panics with `http.ErrAbortHandler` instead; an in-process transport
+recovers it and returns a transport error.
 
 For Compute Engine:
 
