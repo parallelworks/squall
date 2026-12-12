@@ -3,6 +3,7 @@ package fsx_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -55,8 +56,8 @@ func tag(key, value string) types.Tag {
 	return types.Tag{Key: aws.String(key), Value: aws.String(value)}
 }
 
-// persistent is a create of a PERSISTENT_2 file system with LZ4 compression,
-// tagged with the session and storage it belongs to.
+// persistent is a create of a PERSISTENT_2 file system with LZ4 compression
+// and a few tags.
 func persistent(token string) *awsfsx.CreateFileSystemInput {
 	return &awsfsx.CreateFileSystemInput{
 		ClientRequestToken: aws.String(token),
@@ -70,7 +71,7 @@ func persistent(token string) *awsfsx.CreateFileSystemInput {
 		},
 		SecurityGroupIds:      []string{securityGroup},
 		FileSystemTypeVersion: aws.String("2.12"),
-		Tags:                  []types.Tag{tag("SessionID", "session-1"), tag("StorageID", "storage-1"), tag("Name", "scratch space")},
+		Tags:                  []types.Tag{tag("Project", "genomics"), tag("Owner", "research-computing"), tag("Name", "scratch space")},
 	}
 }
 
@@ -123,7 +124,7 @@ func tagMap(tags []types.Tag) map[string]string {
 func TestLustreLifecycle(t *testing.T) {
 	s := fsx.New()
 	c := newClient(t, s)
-	created := create(t, c, persistent("session-1-storage-1"))
+	created := create(t, c, persistent("create-1"))
 	id := aws.ToString(created.FileSystemId)
 	if created.Lifecycle != types.FileSystemLifecycleCreating || !strings.HasPrefix(id, "fs-") {
 		t.Fatalf("created = %+v", created)
@@ -146,7 +147,7 @@ func TestLustreLifecycle(t *testing.T) {
 		aws.ToString(l.WeeklyMaintenanceStartTime) == "" || l.DataRepositoryConfiguration != nil {
 		t.Fatalf("described Lustre configuration = %+v", l)
 	}
-	if tags := tagMap(fs.Tags); len(tags) != 3 || tags["SessionID"] != "session-1" || tags["Name"] != "scratch space" {
+	if tags := tagMap(fs.Tags); len(tags) != 3 || tags["Project"] != "genomics" || tags["Name"] != "scratch space" {
 		t.Fatalf("described tags = %v", tags)
 	}
 	if got := s.FileSystems(); len(got) != 1 || !slices.Equal(got[0].SecurityGroupIDs, []string{securityGroup}) || got[0].Region != region {
@@ -326,7 +327,7 @@ func TestCreateReplaysItsClientRequestToken(t *testing.T) {
 	faults := fault.New().Add(fault.Rule{Method: "fsx.CreateFileSystem", Nth: 1, Fault: fault.LoseResponse()})
 	s := fsx.New(fsx.WithFaults(faults))
 	c := newClient(t, s)
-	in := persistent("session-1-storage-1")
+	in := persistent("create-1")
 	if _, err := c.CreateFileSystem(t.Context(), in); err == nil || sdkerr.AWSCode(err) != "" {
 		t.Fatalf("the first create = %v, want a transport error", err)
 	}
@@ -345,7 +346,7 @@ func TestCreateReplaysItsClientRequestToken(t *testing.T) {
 	if e, ok := errors.AsType[*types.IncompatibleParameterError](err); !ok || aws.ToString(e.Parameter) != "ClientRequestToken" {
 		t.Fatalf("create with other parameters = %v, want IncompatibleParameterError", err)
 	}
-	if other := create(t, c, persistent("session-1-storage-2")); aws.ToString(other.FileSystemId) == got[0].FileSystemID {
+	if other := create(t, c, persistent("create-2")); aws.ToString(other.FileSystemId) == got[0].FileSystemID {
 		t.Fatal("another token got the same file system")
 	}
 }
@@ -371,11 +372,11 @@ func TestSDKRetriesReuseTheClientRequestToken(t *testing.T) {
 func TestFailedCreate(t *testing.T) {
 	faults := fault.New().Add(fault.Rule{
 		Method: "fsx.CreateFileSystem", Nth: 1,
-		Fault: fault.FailOperation(http.StatusBadRequest).WithMessage("The subnet does not have enough free IP addresses"),
+		Fault: fault.FailOperation(http.StatusBadRequest).WithMessage("The file system could not be created in the requested subnet"),
 	})
 	s := fsx.New(fsx.WithFaults(faults), fsx.WithSettleAfter(1))
 	c := newClient(t, s)
-	created := create(t, c, persistent("session-1-storage-1"))
+	created := create(t, c, persistent("create-1"))
 	id := aws.ToString(created.FileSystemId)
 	if created.Lifecycle != types.FileSystemLifecycleCreating {
 		t.Fatalf("created = %+v, want CREATING", created)
@@ -390,11 +391,11 @@ func TestFailedCreate(t *testing.T) {
 	}
 	fs, _ := describe(t, c, id)
 	if !slices.Equal(seen, []types.FileSystemLifecycle{types.FileSystemLifecycleCreating, types.FileSystemLifecycleFailed}) ||
-		fs.FailureDetails == nil || aws.ToString(fs.FailureDetails.Message) != "The subnet does not have enough free IP addresses" {
+		fs.FailureDetails == nil || aws.ToString(fs.FailureDetails.Message) != "The file system could not be created in the requested subnet" {
 		t.Fatalf("lifecycles = %v, then %+v", seen, fs)
 	}
-	if rerun := create(t, c, persistent("session-1-storage-1")); aws.ToString(rerun.FileSystemId) != id || rerun.Lifecycle != types.FileSystemLifecycleFailed {
-		t.Fatalf("a rerun with the token = %+v, want the failed file system", rerun)
+	if again := create(t, c, persistent("create-1")); aws.ToString(again.FileSystemId) != id || again.Lifecycle != types.FileSystemLifecycleFailed {
+		t.Fatalf("a repeat with the token = %+v, want the failed file system", again)
 	}
 	if _, err := c.DeleteFileSystem(t.Context(), &awsfsx.DeleteFileSystemInput{FileSystemId: aws.String(id)}); err != nil {
 		t.Fatalf("delete a failed file system: %v", err)
@@ -410,7 +411,7 @@ func TestFailedCreate(t *testing.T) {
 func TestHeldLifecycleSettles(t *testing.T) {
 	s := fsx.New(fsx.WithSettleAfter(-1))
 	c := newClient(t, s)
-	id := aws.ToString(create(t, c, persistent("session-1-storage-1")).FileSystemId)
+	id := aws.ToString(create(t, c, persistent("create-1")).FileSystemId)
 	for range 3 {
 		if fs, err := describe(t, c, id); err != nil || fs.Lifecycle != types.FileSystemLifecycleCreating {
 			t.Fatalf("describe = %+v, %v, want CREATING", fs, err)
@@ -440,7 +441,7 @@ func TestDescribePagesAndRegions(t *testing.T) {
 	s := fsx.New()
 	var want []string
 	for range 7 {
-		fs, err := s.PutFileSystem(region, fsx.FileSystem{Tags: map[string]string{"SessionID": "session-1"}})
+		fs, err := s.PutFileSystem(region, fsx.FileSystem{Tags: map[string]string{"Project": "genomics"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -478,11 +479,11 @@ func TestDescribePagesAndRegions(t *testing.T) {
 func TestTags(t *testing.T) {
 	s := fsx.New()
 	c := newClient(t, s)
-	arn := create(t, c, persistent("session-1-storage-1")).ResourceARN
+	arn := create(t, c, persistent("create-1")).ResourceARN
 	if _, err := c.TagResource(t.Context(), &awsfsx.TagResourceInput{ResourceARN: arn, Tags: []types.Tag{tag("Name", "renamed"), tag("Team", "research")}}); err != nil {
 		t.Fatalf("tag: %v", err)
 	}
-	if _, err := c.UntagResource(t.Context(), &awsfsx.UntagResourceInput{ResourceARN: arn, TagKeys: []string{"StorageID", "Missing"}}); err != nil {
+	if _, err := c.UntagResource(t.Context(), &awsfsx.UntagResourceInput{ResourceARN: arn, TagKeys: []string{"Owner", "Missing"}}); err != nil {
 		t.Fatalf("untag: %v", err)
 	}
 	var keys []string
@@ -499,7 +500,7 @@ func TestTags(t *testing.T) {
 			keys, values = append(keys, aws.ToString(tg.Key)), append(values, aws.ToString(tg.Value))
 		}
 	}
-	if !slices.Equal(keys, []string{"Name", "SessionID", "Team"}) || !slices.Equal(values, []string{"renamed", "session-1", "research"}) || pages != 2 {
+	if !slices.Equal(keys, []string{"Name", "Project", "Team"}) || !slices.Equal(values, []string{"renamed", "genomics", "research"}) || pages != 2 {
 		t.Fatalf("tags = %v %v in %d pages", keys, values, pages)
 	}
 
@@ -507,10 +508,6 @@ func TestTags(t *testing.T) {
 	_, err := c.ListTagsForResource(t.Context(), &awsfsx.ListTagsForResourceInput{ResourceARN: missing})
 	if e, ok := errors.AsType[*types.ResourceNotFound](err); !ok || aws.ToString(e.ResourceARN) != aws.ToString(missing) {
 		t.Fatalf("list tags of a missing file system = %v, want ResourceNotFound", err)
-	}
-	_, err = c.TagResource(t.Context(), &awsfsx.TagResourceInput{ResourceARN: aws.String("arn:aws:ec2:us-east-1:123456789012:volume/vol-1"), Tags: []types.Tag{tag("a", "b")}})
-	if _, ok := errors.AsType[*types.NotServiceResourceError](err); !ok {
-		t.Fatalf("tag an EC2 volume = %v, want NotServiceResourceError", err)
 	}
 	var many []types.Tag
 	for i := range 48 {
@@ -526,10 +523,120 @@ func TestTags(t *testing.T) {
 	}
 }
 
+func TestTagsCheckTheARNPattern(t *testing.T) {
+	c := newClient(t, fsx.New())
+	for _, arn := range []string{
+		"arn:aws:ec2:us-east-1:123456789012:volume/vol-0123456789abcdef0",
+		"arn:aws:fsx:us-east-1:12345:file-system/fs-0123456789abcdef0",
+		"arn:aws-:fsx:us-east-1:123456789012:file-system/fs-0123456789abcdef0",
+		"arn:aws:fsx:us--east-1:123456789012:file-system/fs-0123456789abcdef0",
+		"arn:aws:fsx:us-east-1:123456789012:/file-system/fs-0123456789abcdef0",
+		"fs-0123456789abcdef0",
+	} {
+		_, err := c.ListTagsForResource(t.Context(), &awsfsx.ListTagsForResourceInput{ResourceARN: aws.String(arn)})
+		if sdkerr.AWSCode(err) != "ValidationException" || !strings.Contains(err.Error(), "at 'resourceARN' failed to satisfy constraint: Member must satisfy regular expression pattern: ^arn:(?=[^:]+:fsx:") {
+			t.Errorf("list tags of %s = %v, want ValidationException for the pattern", arn, err)
+		}
+	}
+	_, err := c.ListTagsForResource(t.Context(), &awsfsx.ListTagsForResourceInput{ResourceARN: aws.String("arn:aws-cn:fsx:cn-north-1:123456789012:file-system/fs-0123456789abcdef0")})
+	if _, ok := errors.AsType[*types.ResourceNotFound](err); !ok {
+		t.Fatalf("list tags in another partition = %v, want ResourceNotFound", err)
+	}
+}
+
+// Tag keys up to 128 letters of any script give cursors too long for
+// NextToken, so the token must stay within its 255 characters.
+func TestListTagsPagesLongKeys(t *testing.T) {
+	s := fsx.New()
+	tags := map[string]string{}
+	for _, last := range "abc" {
+		tags[strings.Repeat("標", 127)+string(last)] = "v"
+	}
+	fs, err := s.PutFileSystem(region, fsx.FileSystem{Tags: tags})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newClient(t, s)
+	in := &awsfsx.ListTagsForResourceInput{ResourceARN: aws.String(fs.ResourceARN), MaxResults: aws.Int32(1)}
+	var keys []string
+	for {
+		out, err := c.ListTagsForResource(t.Context(), in)
+		if err != nil {
+			t.Fatalf("list tags after %d: %v", len(keys), err)
+		}
+		for _, tg := range out.Tags {
+			keys = append(keys, aws.ToString(tg.Key))
+		}
+		if out.NextToken == nil {
+			break
+		}
+		if n := len(*out.NextToken); n > 255 {
+			t.Fatalf("NextToken is %d characters, want at most 255", n)
+		}
+		in.NextToken = out.NextToken
+	}
+	if want := slices.Sorted(maps.Keys(tags)); !slices.Equal(keys, want) {
+		t.Fatalf("listed %d keys, want the %d in order", len(keys), len(want))
+	}
+}
+
+func TestRequestTokensCheckThePattern(t *testing.T) {
+	s := fsx.New()
+	c := newClient(t, s)
+	const message = "at 'clientRequestToken' failed to satisfy constraint: Member must satisfy regular expression pattern: [A-za-z0-9_.-]{0,63}$"
+	for _, token := range []string{"create:1", "create/1", "create 1"} {
+		_, err := c.CreateFileSystem(t.Context(), persistent(token))
+		if sdkerr.AWSCode(err) != "ValidationException" || !strings.Contains(err.Error(), message) {
+			t.Errorf("create with token %q = %v, want ValidationException for the pattern", token, err)
+		}
+		_, err = c.DeleteFileSystem(t.Context(), &awsfsx.DeleteFileSystemInput{FileSystemId: aws.String("fs-0123456789abcdef0"), ClientRequestToken: aws.String(token)})
+		if sdkerr.AWSCode(err) != "ValidationException" || !strings.Contains(err.Error(), message) {
+			t.Errorf("delete with token %q = %v, want ValidationException for the pattern", token, err)
+		}
+	}
+	if got := s.FileSystems(); len(got) != 0 {
+		t.Fatalf("file systems = %+v, want none", got)
+	}
+	if _, err := c.CreateFileSystem(t.Context(), persistent("Create_1.a-[b]^`")); err != nil {
+		t.Fatalf("create with a token the pattern's A-z range takes: %v", err)
+	}
+}
+
+func TestPutFileSystemKeepsOnlyTheTokensThatStillApply(t *testing.T) {
+	s := fsx.New(fsx.WithSettleAfter(-1))
+	c := newClient(t, s)
+	id := create(t, c, persistent("create-1")).FileSystemId
+	del := &awsfsx.DeleteFileSystemInput{FileSystemId: id, ClientRequestToken: aws.String("delete-1")}
+	if _, err := c.DeleteFileSystem(t.Context(), del); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	if _, err := s.PutFileSystem(region, fsx.FileSystem{FileSystemID: aws.ToString(id), Lifecycle: "DELETING"}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := c.DeleteFileSystem(t.Context(), del); err != nil || out.Lifecycle != types.FileSystemLifecycleDeleting {
+		t.Fatalf("repeating the delete of a file system put back as DELETING = %+v, %v, want the delete under way", out, err)
+	}
+
+	if _, err := s.PutFileSystem(region, fsx.FileSystem{FileSystemID: aws.ToString(id)}); err != nil {
+		t.Fatal(err)
+	}
+	again := create(t, c, persistent("create-1"))
+	if aws.ToString(again.FileSystemId) != aws.ToString(id) || again.Lifecycle != types.FileSystemLifecycleAvailable {
+		t.Fatalf("repeating the create = %+v, want the file system put back as AVAILABLE", again)
+	}
+	if out, err := c.DeleteFileSystem(t.Context(), del); err != nil || out.Lifecycle != types.FileSystemLifecycleDeleting {
+		t.Fatalf("repeating the delete of a file system put back as AVAILABLE = %+v, %v", out, err)
+	}
+	if fs, _ := s.LookupFileSystem(region, aws.ToString(id)); fs.Lifecycle != "DELETING" {
+		t.Fatalf("lifecycle = %s, want a new delete under way", fs.Lifecycle)
+	}
+}
+
 func TestDeleteRefusesAFinalBackup(t *testing.T) {
 	s := fsx.New()
 	c := newClient(t, s)
-	id := create(t, c, persistent("session-1-storage-1")).FileSystemId
+	id := create(t, c, persistent("create-1")).FileSystemId
 	_, err := c.DeleteFileSystem(t.Context(), &awsfsx.DeleteFileSystemInput{
 		FileSystemId:        id,
 		LustreConfiguration: &types.DeleteFileSystemLustreConfiguration{SkipFinalBackup: aws.Bool(false)},

@@ -48,6 +48,9 @@ var (
 	weeklyTimePattern    = `^[1-7]:([01]\d|2[0-3]):?([0-5]\d)$`
 	tagPattern           = `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`
 	markerPattern        = `^(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$`
+	// The A-z range is the API reference's, which also lets through [, \, ], ^ and the backquote.
+	idempotencyPattern = `[A-za-z0-9_.-]{0,63}$`
+	arnPattern         = `^arn:(?=[^:]+:fsx:[^:]+:\d{12}:)((|(?=[a-z0-9-.]{1,63})(?!\d{1,3}(\.\d{1,3}){3})(?![^:]*-{2})(?![^:]*-\.)(?![^:]*\.-)[a-z0-9].*(?<!-)):){4}(?!/).{0,1024}$`
 
 	subnetRE        = regexp.MustCompile(subnetPattern)
 	securityGroupRE = regexp.MustCompile(securityGroupPattern)
@@ -56,6 +59,7 @@ var (
 	weeklyTimeRE    = regexp.MustCompile(weeklyTimePattern)
 	tagRE           = regexp.MustCompile(tagPattern)
 	markerRE        = regexp.MustCompile(markerPattern)
+	idempotencyRE   = regexp.MustCompile(`^` + idempotencyPattern)
 	// Go's expressions repeat at most 1000 times, so these leave the lengths to the length checks.
 	kmsKeyRE      = regexp.MustCompile(`^.*$`)
 	archivePathRE = regexp.MustCompile(`^[^\x00\x{85}\x{2028}\x{2029}\r\n]*$`)
@@ -94,7 +98,7 @@ type lustreInput struct {
 // constraints checks the request's members against the API reference.
 func (in *createInput) constraints() *apiError {
 	var v violations
-	v.str(in.ClientRequestToken, "clientRequestToken", 1, 63, "", nil)
+	v.str(in.ClientRequestToken, "clientRequestToken", 1, 63, idempotencyPattern, idempotencyRE)
 	if in.FileSystemType == nil {
 		v.null("fileSystemType")
 	}

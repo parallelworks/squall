@@ -12,13 +12,13 @@ import (
 func BenchmarkCreateDescribeDelete(b *testing.B) {
 	s := fsx.New()
 	for range 1000 {
-		if _, err := s.PutFileSystem("us-east-1", fsx.FileSystem{Tags: map[string]string{"SessionID": "bench"}}); err != nil {
+		if _, err := s.PutFileSystem("us-east-1", fsx.FileSystem{Tags: map[string]string{"Project": "bench"}}); err != nil {
 			b.Fatal(err)
 		}
 	}
 	for b.Loop() {
 		id := createdID(b, s, `{"FileSystemType": "LUSTRE", "StorageCapacity": 2400, "SubnetIds": ["subnet-0123456789abcdef0"],
-"LustreConfiguration": {"DeploymentType": "PERSISTENT_2", "PerUnitStorageThroughput": 125}, "Tags": [{"Key": "SessionID", "Value": "bench"}]}`)
+"LustreConfiguration": {"DeploymentType": "PERSISTENT_2", "PerUnitStorageThroughput": 125}, "Tags": [{"Key": "Project", "Value": "bench"}]}`)
 		if got := lifecycle(b, s, id); got != "AVAILABLE" {
 			b.Fatalf("describe = %s", got)
 		}

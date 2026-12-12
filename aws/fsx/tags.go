@@ -1,9 +1,12 @@
 package fsx
 
 import (
+	"encoding/base64"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -63,9 +66,6 @@ func tagList(tags map[string]string) []tagJSON {
 
 // tagged returns the file system arn names in region. The caller holds s.mu.
 func (s *Server) tagged(region, arn string) (*fileSystem, *apiError) {
-	if parts := strings.SplitN(arn, ":", 6); len(parts) != 6 || parts[0] != "arn" || parts[2] != "fsx" {
-		return nil, notServiceResource(arn)
-	}
 	if rs, ok := s.regions[region]; ok {
 		for _, fs := range rs.fileSystems {
 			if fs.ResourceARN == arn {
@@ -76,11 +76,36 @@ func (s *Server) tagged(region, arn string) (*fileSystem, *apiError) {
 	return nil, resourceNotFound(arn)
 }
 
+var (
+	arnPrefixRE = regexp.MustCompile(`^arn:([^:]+):fsx:([^:]+):\d{12}:`)
+	ipv4RE      = regexp.MustCompile(`^\d{1,3}(\.\d{1,3}){3}`)
+	lineBreakRE = regexp.MustCompile(`[\r\n\x{85}\x{2028}\x{2029}]`)
+)
+
+// validARN reports whether arn matches arnPattern, whose lookarounds Go's
+// expressions lack, reading the pattern's four segments as the partition,
+// the service, the region and the account.
+func validARN(arn string) bool {
+	m := arnPrefixRE.FindStringSubmatch(arn)
+	return m != nil && arnSegment(m[1]) && arnSegment(m[2]) &&
+		!strings.HasPrefix(arn[len(m[0]):], "/") && !lineBreakRE.MatchString(arn)
+}
+
+func arnSegment(s string) bool {
+	first := s[0]
+	return ('a' <= first && first <= 'z' || '0' <= first && first <= '9') && !strings.HasSuffix(s, "-") &&
+		!strings.Contains(s, "--") && !strings.Contains(s, "-.") && !strings.Contains(s, ".-") && !ipv4RE.MatchString(s)
+}
+
 func (v *violations) arn(arn *string) {
 	if arn == nil {
 		v.null("resourceARN")
+		return
 	}
 	v.str(arn, "resourceARN", 8, 512, "", nil)
+	if !validARN(*arn) {
+		v.add("'"+*arn+"'", "resourceARN", "satisfy regular expression pattern: "+arnPattern)
+	}
 }
 
 type tagInput struct {
@@ -164,6 +189,8 @@ type listTagsOutput struct {
 	NextToken string    `json:"NextToken,omitempty"`
 }
 
+// listTagsForResource pages by offset into the tags ordered by key, as a
+// cursor naming the last key could outgrow NextToken's 255 characters.
 func (s *Server) listTagsForResource(c *call, in *listTagsInput) (any, *apiError) {
 	var v violations
 	v.arn(in.ResourceARN)
@@ -171,16 +198,29 @@ func (s *Server) listTagsForResource(c *call, in *listTagsInput) (any, *apiError
 	if err != nil {
 		return nil, err
 	}
+	start := 0
+	if after != "" {
+		n, perr := strconv.Atoi(after)
+		if perr != nil || n < 0 {
+			return nil, invalidNextToken(*in.NextToken)
+		}
+		start = n
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fs, err := s.tagged(c.region, *in.ResourceARN)
 	if err != nil {
 		return nil, err
 	}
-	keys, next := paginate(slices.Sorted(maps.Keys(fs.Tags)), after, limit)
-	out := listTagsOutput{Tags: make([]tagJSON, 0, len(keys)), NextToken: next}
-	for _, key := range keys {
+	keys := slices.Sorted(maps.Keys(fs.Tags))
+	start = min(start, len(keys))
+	end := min(start+limit, len(keys))
+	out := listTagsOutput{Tags: make([]tagJSON, 0, end-start)}
+	for _, key := range keys[start:end] {
 		out.Tags = append(out.Tags, tagJSON{Key: new(key), Value: new(fs.Tags[key])})
+	}
+	if end < len(keys) {
+		out.NextToken = base64.StdEncoding.EncodeToString([]byte(strconv.Itoa(end)))
 	}
 	return out, nil
 }

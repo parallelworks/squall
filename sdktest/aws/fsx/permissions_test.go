@@ -1,6 +1,7 @@
 package fsx_test
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -17,9 +18,9 @@ func TestPolicyNeedsTagResourceToTagOnCreate(t *testing.T) {
 	policy := access.Allow("fsx:CreateFileSystem")
 	s := fsx.New(fsx.WithPolicy(policy))
 	c := newClient(t, s)
-	_, err := c.CreateFileSystem(t.Context(), persistent("session-1-storage-1"))
-	if sdkerr.AWSCode(err) != "AccessDeniedException" || !strings.Contains(err.Error(), "fsx:TagResource") {
-		t.Fatalf("create = %v, want AccessDeniedException naming fsx:TagResource", err)
+	_, err := c.CreateFileSystem(t.Context(), persistent("create-1"))
+	if sdkerr.AWSCode(err) != "AccessDeniedException" || sdkerr.AWSStatus(err) != http.StatusForbidden || !strings.Contains(err.Error(), "fsx:TagResource") {
+		t.Fatalf("create = %v, want 403 AccessDeniedException naming fsx:TagResource", err)
 	}
 	denials := policy.Denials()
 	if len(denials) != 1 || denials[0].Method != "fsx.CreateFileSystem" || !slices.Equal(denials[0].Missing, []string{"fsx:TagResource"}) {
@@ -29,7 +30,7 @@ func TestPolicyNeedsTagResourceToTagOnCreate(t *testing.T) {
 		t.Fatalf("file systems = %+v, want none", got)
 	}
 
-	untagged := persistent("session-1-storage-2")
+	untagged := persistent("create-2")
 	untagged.Tags = nil
 	if _, err := c.CreateFileSystem(t.Context(), untagged); err != nil {
 		t.Fatalf("create without tags: %v", err)
@@ -39,13 +40,13 @@ func TestPolicyNeedsTagResourceToTagOnCreate(t *testing.T) {
 func TestPolicyCoversTheLifecycle(t *testing.T) {
 	policy := access.Allow("fsx:CreateFileSystem", "fsx:TagResource", "fsx:DescribeFileSystems", "fsx:DeleteFileSystem")
 	c := newClient(t, fsx.New(fsx.WithPolicy(policy)))
-	id := create(t, c, persistent("session-1-storage-1")).FileSystemId
+	id := create(t, c, persistent("create-1")).FileSystemId
 	if _, err := describe(t, c, aws.ToString(id)); err != nil {
 		t.Fatalf("describe: %v", err)
 	}
 	_, err := c.ListTagsForResource(t.Context(), &awsfsx.ListTagsForResourceInput{ResourceARN: aws.String("arn:aws:fsx:us-east-1:123456789012:file-system/" + aws.ToString(id))})
-	if sdkerr.AWSCode(err) != "AccessDeniedException" || !strings.Contains(err.Error(), "fsx:ListTagsForResource") {
-		t.Fatalf("list tags = %v, want AccessDeniedException", err)
+	if sdkerr.AWSCode(err) != "AccessDeniedException" || sdkerr.AWSStatus(err) != http.StatusForbidden || !strings.Contains(err.Error(), "fsx:ListTagsForResource") {
+		t.Fatalf("list tags = %v, want 403 AccessDeniedException", err)
 	}
 	if _, err := c.DeleteFileSystem(t.Context(), &awsfsx.DeleteFileSystemInput{FileSystemId: id}); err != nil {
 		t.Fatalf("delete: %v", err)

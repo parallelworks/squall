@@ -55,10 +55,8 @@ func resourceNotFound(arn string) *apiError {
 	return e
 }
 
-func notServiceResource(arn string) *apiError {
-	e := clientError("NotServiceResourceError", "Resource %s is not an Amazon FSx resource.", arn)
-	e.ResourceARN = arn
-	return e
+func invalidNextToken(token string) *apiError {
+	return badRequest("The NextToken %s is not valid.", token)
 }
 
 // faultError maps the fault package's generic reasons to the API's codes; any other reason is the code itself.

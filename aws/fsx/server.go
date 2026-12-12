@@ -30,12 +30,15 @@
 //     answer 400: the first two BadRequest, the rest SerializationException,
 //     as does any member the API does not have.
 //   - Members are checked against the API reference's lengths, patterns,
-//     ranges and enumerations, failing with ValidationException in the "N
-//     validation errors detected" form. Then the Lustre rules for the fields
-//     modeled: exactly one subnet; StorageCapacity required, and 1200, 2400 or
-//     a multiple of 3600 GiB for SCRATCH_1, 1200, 2400 or a multiple of 2400
-//     for SCRATCH_2 and SSD PERSISTENT_1 and PERSISTENT_2, and a multiple of
-//     6000 or 1800 for HDD PERSISTENT_1 at 12 or 40 MB/s/TiB;
+//     ranges and enumerations, a pattern matching the whole value, failing
+//     with ValidationException in the "N validation errors detected" form.
+//     ResourceARN's pattern uses lookarounds Go's expressions lack, so it is
+//     checked by hand: an ARN of another service fails it. Then the Lustre
+//     rules for the fields modeled: exactly one subnet; StorageCapacity
+//     required, and 1200, 2400 or a multiple of 3600 GiB for SCRATCH_1, 1200,
+//     2400 or a multiple of 2400 for SCRATCH_2 and SSD PERSISTENT_1 and
+//     PERSISTENT_2, and a multiple of 6000 or 1800 for HDD PERSISTENT_1 at 12
+//     or 40 MB/s/TiB;
 //     PerUnitStorageThroughput required for persistent types and refused for
 //     scratch ones, and one of 50, 100 or 200 for SSD PERSISTENT_1, 12 or 40
 //     for HDD and 125, 250, 500 or 1000 for PERSISTENT_2 (else
@@ -87,15 +90,16 @@
 //     not modeled.
 //   - Tags take up to 50 per file system, with the API's key and value rules;
 //     duplicate keys and keys beginning with aws: fail with BadRequest. Tag
-//     operations take a file system's ARN: another FSx ARN, or one the region
-//     does not hold, fails with ResourceNotFound, and one of another service
-//     with NotServiceResourceError. ListTagsForResource and described file
-//     systems order tags by key.
+//     operations take a file system's ARN: one the region does not hold fails
+//     with ResourceNotFound. ListTagsForResource and described file systems
+//     order tags by key. ListTagsForResource's NextToken counts the tags
+//     already listed, since a long key would not fit in one, so a tag added
+//     or removed between pages shifts the pages that follow.
 //   - Request bodies must be JSON objects of the operation's input, up to
 //     1 MiB.
 //
 // [WithPolicy] grants the caller a set of IAM actions and refuses a call that
-// needs one it lacks with 400 AccessDeniedException, before any fault. Each
+// needs one it lacks with 403 AccessDeniedException, before any fault. Each
 // operation needs fsx: and its name, such as fsx:CreateFileSystem, and a
 // CreateFileSystem with tags also needs fsx:TagResource, as FSx authorizes
 // tagging on create. The EC2, IAM and KMS actions the service authorization

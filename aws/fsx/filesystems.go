@@ -359,7 +359,7 @@ func (s *Server) describeFileSystems(c *call, in *describeInput) (any, *apiError
 	return out, nil
 }
 
-// page checks MaxResults and NextToken, and returns the page size and the key the page starts after.
+// page checks MaxResults and NextToken, and returns the page size and what the token encodes.
 func page(v *violations, maxResults *int32, nextToken *string) (int, string, *apiError) {
 	v.between(maxResults, "maxResults", 1, math.MaxInt32)
 	v.str(nextToken, "nextToken", 1, 255, markerPattern, markerRE)
@@ -375,12 +375,14 @@ func page(v *violations, maxResults *int32, nextToken *string) (int, string, *ap
 	}
 	after, err := base64.StdEncoding.DecodeString(*nextToken)
 	if err != nil || len(after) == 0 {
-		return 0, "", badRequest("The NextToken %s is not valid.", *nextToken)
+		return 0, "", invalidNextToken(*nextToken)
 	}
 	return limit, string(after), nil
 }
 
-// paginate returns at most limit of the sorted keys after after, and the token for the page that follows, if any.
+// paginate returns at most limit of the sorted keys after after, and the
+// token for the page that follows, if any. File system IDs are at most 21
+// characters, so the token stays well within NextToken's 255.
 func paginate(keys []string, after string, limit int) ([]string, string) {
 	start := 0
 	if after != "" {
@@ -414,7 +416,7 @@ type deleteOutput struct {
 
 func (s *Server) deleteFileSystem(c *call, in *deleteInput) (any, *apiError) {
 	var v violations
-	v.str(in.ClientRequestToken, "clientRequestToken", 1, 63, "", nil)
+	v.str(in.ClientRequestToken, "clientRequestToken", 1, 63, idempotencyPattern, idempotencyRE)
 	if in.FileSystemID == nil {
 		v.null("fileSystemId")
 	}
@@ -480,10 +482,12 @@ func (s *Server) LookupFileSystem(region, id string) (FileSystem, bool) {
 // must have FSx's form, such as fs-0123456789abcdef0. It fills in what fs
 // leaves empty: a fresh ID, lifecycle AVAILABLE, 1200 GiB of SSD storage, a
 // SCRATCH_1 deployment, FSx's other defaults, and the DNS name, ARN, owner
-// and mount name its ID gives it. A replaced file system's client request
-// tokens stay with it. Its rules are not checked, so a test can set up any
-// state, such as a file system that failed or is DELETING, which describes
-// then move along as they would a created one.
+// and mount name its ID gives it. A replaced file system keeps the
+// ClientRequestToken that created it, so a repeated create still gets it,
+// and the token of the delete under way only if it is put back as DELETING.
+// Its rules are not checked, so a test can set up any state, such as a file
+// system that failed or is DELETING, which describes then move along as they
+// would a created one.
 func (s *Server) PutFileSystem(region string, fs FileSystem) (FileSystem, error) {
 	switch {
 	case region == "":
@@ -515,7 +519,13 @@ func (s *Server) PutFileSystem(region string, fs FileSystem) (FileSystem, error)
 	rs := s.region(region)
 	stored := &fileSystem{FileSystem: fs, wait: max(s.settleAfter, 0)}
 	if old, ok := rs.fileSystems[fs.FileSystemID]; ok {
-		stored.token, stored.fingerprint, stored.deleteToken = old.token, old.fingerprint, old.deleteToken
+		stored.token, stored.fingerprint = old.token, old.fingerprint
+		switch {
+		case fs.Lifecycle == lifecycleDeleting:
+			stored.deleteToken = old.deleteToken
+		case rs.deleteTokens[old.deleteToken] == fs.FileSystemID:
+			delete(rs.deleteTokens, old.deleteToken)
+		}
 	}
 	rs.fileSystems[fs.FileSystemID] = stored
 	return stored.clone(), nil

@@ -1,6 +1,11 @@
 package fsx
 
-import "github.com/parallelworks/squall/access"
+import (
+	"fmt"
+	"net/http"
+
+	"github.com/parallelworks/squall/access"
+)
 
 // WithPolicy makes the server refuse calls that need an IAM action p lacks,
 // as FSx refuses them, and records what each call needed. Without it every
@@ -18,6 +23,9 @@ func needs(name string, c *call) []string {
 }
 
 func notAuthorized(action string) *apiError {
-	return clientError("AccessDeniedException",
-		"User is not authorized to perform: %s because no identity-based policy allows the %s action", action, action)
+	return &apiError{
+		Status:  http.StatusForbidden,
+		Code:    "AccessDeniedException",
+		Message: fmt.Sprintf("User is not authorized to perform: %s because no identity-based policy allows the %s action", action, action),
+	}
 }

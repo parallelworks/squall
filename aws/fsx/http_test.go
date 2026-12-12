@@ -66,8 +66,9 @@ func TestErrorsUseTheJSONShape(t *testing.T) {
 		typ != "FileSystemNotFound" || strings.TrimSpace(body) != want {
 		t.Fatalf("describe = %d %s %s", code, typ, body)
 	}
-	code, typ, body = do(t, s, "TagResource", `{"ResourceARN": "arn:aws:ec2:us-east-1:123456789012:instance/i-1", "Tags": [{"Key": "a", "Value": "b"}]}`)
-	if code != http.StatusBadRequest || typ != "NotServiceResourceError" || !strings.Contains(body, `"ResourceARN":"arn:aws:ec2:us-east-1:123456789012:instance/i-1"`) {
+	const missing = "arn:aws:fsx:us-east-1:123456789012:file-system/fs-0123456789abcdef0"
+	code, typ, body = do(t, s, "TagResource", `{"ResourceARN": "`+missing+`", "Tags": [{"Key": "a", "Value": "b"}]}`)
+	if code != http.StatusBadRequest || typ != "ResourceNotFound" || !strings.Contains(body, `"ResourceARN":"`+missing+`"`) {
 		t.Fatalf("tag = %d %s %s", code, typ, body)
 	}
 }
@@ -103,6 +104,11 @@ func TestRequestsTheServerCannotRead(t *testing.T) {
 		{"a delete without an ID", "DeleteFileSystem", "{}", http.StatusBadRequest, "ValidationException", "Value null at 'fileSystemId'"},
 		{"a page of none", "DescribeFileSystems", `{"MaxResults": 0}`, http.StatusBadRequest, "ValidationException", "at 'maxResults'"},
 		{"a token that is not base64", "DescribeFileSystems", `{"NextToken": "!"}`, http.StatusBadRequest, "ValidationException", "at 'nextToken'"},
+		{
+			"a tag token that is not an offset", "ListTagsForResource",
+			`{"ResourceARN": "arn:aws:fsx:us-east-1:123456789012:file-system/fs-0123456789abcdef0", "NextToken": "Zm9v"}`,
+			http.StatusBadRequest, "BadRequest", "The NextToken Zm9v is not valid.",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, typ, body := do(t, s, tc.op, tc.body)
@@ -204,7 +210,7 @@ func TestPutFileSystem(t *testing.T) {
 		scratch1.DNSName != "fs-0123456789abcdef0.fsx.cn-north-1.amazonaws.com.cn" {
 		t.Fatalf("PutFileSystem scratch = %+v, %v", scratch1, err)
 	}
-	for _, bad := range []fsx.FileSystem{{Lifecycle: "GONE"}, {Lustre: fsx.LustreConfiguration{DeploymentType: "SCRATCH_3"}}, {FileSystemID: "fs-mine"}} {
+	for _, bad := range []fsx.FileSystem{{Lifecycle: "GONE"}, {Lustre: fsx.LustreConfiguration{DeploymentType: "SCRATCH_3"}}, {FileSystemID: "fs-1"}} {
 		if _, err := s.PutFileSystem("us-east-1", bad); err == nil {
 			t.Errorf("PutFileSystem(%+v) succeeded", bad)
 		}
