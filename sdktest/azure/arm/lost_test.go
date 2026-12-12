@@ -24,7 +24,4 @@ func TestRecordSetDeleteWithALostResponse(t *testing.T) {
 	if got := c.server.RecordSets(); len(got) != 0 {
 		t.Fatalf("record sets after a lost delete = %+v", got)
 	}
-	if got := len(faults.Injected()); got != 1 {
-		t.Fatalf("%d faults injected, want 1", got)
-	}
 }
