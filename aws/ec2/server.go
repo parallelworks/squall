@@ -145,18 +145,22 @@
 //     and leaves its snapshots.
 //   - Volumes go from creating to available, and attachments from attaching
 //     to attached and from detaching to detached, the same way instances
-//     move. DeleteVolume takes an available volume or one in error, which go
-//     from deleting to deleted the same way; a volume terminating deletes is
-//     deleted at once. A deleted volume stays visible to DescribeVolumes,
-//     whether it names the volume or not, until [Server.ForgetVolume]
-//     removes it, where EC2 drops it after a while; other calls answer
-//     InvalidVolume.NotFound for it. Snapshots go from pending to completed
-//     the same way, as DescribeSnapshots sees them, and record the volume's
-//     size and encryption, not its data. A volume from a snapshot the server
-//     holds is the snapshot's size unless set; any other snapshot ID is
-//     recorded, not read, and a volume from it without a size is 8 GiB.
-//     Snapshots and placement groups are deleted at once rather than passing
-//     through a deleting state. DeleteSnapshot fails with InvalidSnapshot.InUse while a
+//     move. DeleteVolume takes an available volume or one in error. By
+//     default the delete completes at once, as if the volume were never
+//     there: describes and other calls answer InvalidVolume.NotFound for it.
+//     [WithSettleAfter] holds it deleting the way it holds other
+//     transitions, and a volume terminating deletes is gone with the
+//     termination. [WithDeletedVolumesVisible] keeps a deleted volume listed
+//     in the deleted state for a number of describes, or until
+//     [Server.ForgetVolume]. EC2 documents the deleted state but not how long
+//     it shows, and the SDK's VolumeDeleted waiter accepts either answer.
+//     Snapshots go from pending to completed the same way, as
+//     DescribeSnapshots sees them, and record the volume's size and
+//     encryption, not its data. A volume from a snapshot the server holds is
+//     the snapshot's size unless set; any other snapshot ID is recorded, not
+//     read, and a volume from it without a size is 8 GiB. Snapshots and
+//     placement groups are deleted at once rather than passing through a
+//     deleting state. DeleteSnapshot fails with InvalidSnapshot.InUse while a
 //     registered image maps the snapshot. Every snapshot is the caller's own:
 //     DescribeSnapshots with an owner other than "self" lists none, and
 //     snapshots report no owner ID. CreatePlacementGroup needs a GroupName
@@ -412,8 +416,9 @@ func WithAddressLimit(n int) Option {
 // state it settles in: DescribeInstances calls for an instance,
 // DescribeVolumes calls for a volume and DescribeSnapshots calls for a
 // snapshot, counting each call that names it or names no IDs. The default, 0,
-// settles it on the first describe, so the SDK's waiters return at once. A
-// negative n settles it only on [Server.Settle].
+// settles it on the first describe, and a volume's delete at the call, so the
+// SDK's waiters return at once. A negative n settles it only on
+// [Server.Settle].
 func WithSettleAfter(n int) Option {
 	return func(s *Server) { s.settleAfter = n }
 }
