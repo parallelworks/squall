@@ -26,7 +26,22 @@
 //     UPDATING. A change to an instance with another in progress finishes
 //     that one first. The v1 API has no
 //     FAILED state: a create that fails ends its operation in an error and
-//     leaves no instance, which [fault.FailOperation] does.
+//     leaves no instance, which [fault.FailOperation] does, with the
+//     google.rpc.Code [fault.Fault.WithRPCCode] chooses.
+//   - [WithVisibleAfter] keeps a new instance out of sight before that, as
+//     Managed Lustre can until its control plane registers the instance: for
+//     n reads of it or its operation, or until [Server.Settle], a get answers
+//     404 NOT_FOUND, a list leaves it out, and a patch or delete answers 404,
+//     while its operation is not done. A create of the same ID meanwhile
+//     answers 409 ALREADY_EXISTS, as AIP-133 directs for a name in use;
+//     Managed Lustre does not document the window, so that answer is
+//     inferred. [Server.Instances] and [Server.LookupInstance] show the
+//     instance throughout.
+//   - A delete of an instance whose delete is in progress finishes that
+//     delete first and answers 404 NOT_FOUND. Managed Lustre does not
+//     document what it answers; it may refuse with 400 FAILED_PRECONDITION
+//     instead, which a test can script with [fault.Reject] and
+//     [fault.Fault.WithRPCCode].
 //   - A call that repeats an earlier call's requestId in the same project,
 //     for the same method, gets that call's operation back without taking
 //     effect again. The server keeps the last 10,000 operations.
@@ -126,7 +141,8 @@ type Server struct {
 	policy *access.Policy
 	now    func() time.Time
 
-	settleAfter int
+	settleAfter  int
+	visibleAfter int
 
 	mu         sync.Mutex
 	nextID     uint64
@@ -155,6 +171,11 @@ func WithClock(now func() time.Time) Option {
 // WithSettleAfter holds each change in progress for n reads of the instance or its operation (0, the default, finishes it at once; a negative n waits for [Server.Settle]).
 func WithSettleAfter(n int) Option {
 	return func(s *Server) { s.settleAfter = n }
+}
+
+// WithVisibleAfter keeps a new instance out of sight for n reads of it or its operation, with its create not done (0, the default, shows it at once; a negative n waits for [Server.Settle]).
+func WithVisibleAfter(n int) Option {
+	return func(s *Server) { s.visibleAfter = n }
 }
 
 // New returns an empty server.

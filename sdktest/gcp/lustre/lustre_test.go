@@ -270,6 +270,67 @@ func TestFailedOperations(t *testing.T) {
 	}
 }
 
+func TestFailedCreateEndsWithTheChosenCode(t *testing.T) {
+	for _, tc := range []struct {
+		f    fault.Fault
+		want codes.Code
+	}{
+		{fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted), codes.Aborted},
+		{fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeUnknown), codes.Unknown},
+		{fault.FailOperation(http.StatusConflict), codes.AlreadyExists},
+		{fault.FailOperation(http.StatusInternalServerError), codes.Internal},
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "lustre.projects.locations.instances.create", Fault: tc.f})
+		s, c := setup(t, lustre.WithFaults(faults))
+		op, err := c.CreateInstance(t.Context(), createRequest("retried", "a"))
+		if err != nil {
+			t.Fatalf("%v: create = %v, want an operation", tc.f, err)
+		}
+		_, err = op.Wait(t.Context())
+		if e, ok := errors.AsType[*apierror.APIError](err); !ok || e.GRPCStatus().Code() != tc.want {
+			t.Errorf("%v: wait = %v, want %v", tc.f, err, tc.want)
+		}
+		if got, err := c.GetOperation(t.Context(), &longrunningpb.GetOperationRequest{Name: op.Name()}); err != nil || got.GetError().GetCode() != int32(tc.want) {
+			t.Errorf("%v: operation = %v, %v; want error.code %d", tc.f, got, err, tc.want)
+		}
+		if n := len(s.Instances()); n != 0 {
+			t.Errorf("%v: a failed create left %d instances", tc.f, n)
+		}
+	}
+}
+
+func TestANewInstanceCanBeUnseenWhileItsCreateRuns(t *testing.T) {
+	s, c := setup(t, lustre.WithVisibleAfter(-1))
+	op, err := c.CreateInstance(t.Context(), createRequest("unseen", "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := parent + "/instances/unseen"
+	for range 3 {
+		if _, err := c.GetInstance(t.Context(), &lustrepb.GetInstanceRequest{Name: name}); code(err) != codes.NotFound {
+			t.Fatalf("get while unseen = %v, want NotFound", err)
+		}
+		got, err := c.GetOperation(t.Context(), &longrunningpb.GetOperationRequest{Name: op.Name()})
+		if err != nil || got.GetDone() {
+			t.Fatalf("operation while unseen = %v, %v; want not done", got, err)
+		}
+	}
+	if got := list(t, c, &lustrepb.ListInstancesRequest{Parent: "projects/p/locations/-"}); len(got) != 0 {
+		t.Errorf("list while unseen = %v, want none", got)
+	}
+	if _, err := c.CreateInstance(t.Context(), createRequest("unseen", "a")); sdkerr.GoogleCode(err) != http.StatusConflict {
+		t.Errorf("create of the same ID while unseen = %v, want 409", err)
+	}
+	s.Settle()
+	inst, err := op.Wait(t.Context())
+	if err != nil || inst.GetState() != lustrepb.Instance_ACTIVE {
+		t.Fatalf("wait after Settle = %+v, %v", inst, err)
+	}
+	if got, err := c.GetInstance(t.Context(), &lustrepb.GetInstanceRequest{Name: name}); err != nil || got.GetState() != lustrepb.Instance_ACTIVE {
+		t.Errorf("get after Settle = %+v, %v; want ACTIVE", got, err)
+	}
+}
+
 func TestSlowSettling(t *testing.T) {
 	s, c := setup(t, lustre.WithSettleAfter(2))
 	op, err := c.CreateInstance(t.Context(), createRequest("slow", "a"))
