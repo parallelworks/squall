@@ -392,8 +392,9 @@ For Amazon S3:
   call. A lost `HeadBucket` breaks off inside its status line, since a sent
   header would read as an answer.
 - `DeleteObjects` answers in one response, so a rule with no `Resource` fails
-  or loses it whole. A rule whose `Resource` names one key, as `bucket/key`,
-  or one version, as `bucket/key?versionId=…`, fails that key alone: its
+  or loses it whole. A rule for `s3.DeleteObjects` itself, not `s3.*`, whose
+  `Resource` names one key, as `bucket/key`, or one version, as
+  `bucket/key?versionId=…`, fails that key alone: its
   result is an `Error` with the fault's reason as its code, any code such as
   `SlowDown` or `NoSuchVersion`, and the other keys are deleted. The failed
   key is kept, except that `FailAfter` deletes it before reporting the error,

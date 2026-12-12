@@ -144,8 +144,9 @@ type Rule struct {
 	// Method matches a method ID exactly, or every method with a prefix when it
 	// ends in "*" ("compute.addresses.*"). Empty matches every method.
 	Method string
-	// Resource, when set, matches only calls on that resource, and the items
-	// of a call that name it ([Injector.DecideItem]).
+	// Resource, when set, matches only calls on that resource, and, when
+	// Method is a method itself rather than a prefix, the items of its calls
+	// that go by that name ([Injector.DecideItem]).
 	Resource string
 	// Nth, when set, fires on the nth call the rule matches only (1-based),
 	// counting calls an earlier rule decided.
@@ -257,7 +258,7 @@ func (in *Injector) Decide(c Call) (Fault, bool) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	in.calls++
-	f, ok := in.scripted(c, false)
+	f, ok := in.scripted(c)
 	if !ok && len(in.random) > 0 {
 		if in.rng == nil {
 			in.rng = rand.New(rand.NewPCG(in.seed, 0x5eed))
@@ -272,29 +273,49 @@ func (in *Injector) Decide(c Call) (Fault, bool) {
 	return f, ok
 }
 
-// DecideItem returns the fault for one item of a call that acts on many, such
-// as one key of a batch delete, and false when the item is handled normally.
-// Only rules whose Resource names the item decide it; a rule without one and
-// the random rate decide whole calls. An item counts toward a rule's Nth and
-// Times, but is not a call of its own: its Injected record carries the Seq of
-// the last call decided.
-func (in *Injector) DecideItem(c Call) (Fault, bool) {
-	if in == nil {
+// DecideItem returns the fault for one item of a call to method that acts on
+// many, such as one key of a batch delete, and false when the item is handled
+// normally. The item goes by names, most specific first, such as a key's
+// version and then the key. Only a rule whose Method is method itself, not a
+// prefix or empty, and whose Resource is one of the names decides an item, so
+// the random rate and every other rule decide whole calls only. Each such
+// rule counts the item as a match toward its Nth, whichever rule fires, and
+// one naming an earlier name decides before one naming a later. An item is
+// not a call of its own: its Injected record carries the Seq of the call
+// decided last, which under concurrent calls may be another's.
+func (in *Injector) DecideItem(method string, names ...string) (Fault, bool) {
+	if in == nil || method == "" {
 		return Fault{}, false
 	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	f, ok := in.scripted(c, true)
-	if ok {
-		in.injected = append(in.injected, Injected{Seq: in.calls, Call: c, Fault: f})
+	var chosen *rule
+	rank := len(names)
+	for _, r := range in.rules {
+		if r.Method != method || r.Resource == "" {
+			continue
+		}
+		i := slices.Index(names, r.Resource)
+		if i < 0 {
+			continue
+		}
+		r.matched++
+		if i < rank && r.due() {
+			chosen, rank = r, i
+		}
 	}
-	return f, ok
+	if chosen == nil {
+		return Fault{}, false
+	}
+	chosen.fired++
+	in.injected = append(in.injected, Injected{Seq: in.calls, Call: Call{Method: method, Resource: chosen.Resource}, Fault: chosen.Fault})
+	return chosen.Fault, true
 }
 
-func (in *Injector) scripted(c Call, item bool) (Fault, bool) {
+func (in *Injector) scripted(c Call) (Fault, bool) {
 	var chosen *rule
 	for _, r := range in.rules {
-		if item && r.Resource == "" || !r.matches(c) {
+		if !r.matches(c) {
 			continue
 		}
 		r.matched++

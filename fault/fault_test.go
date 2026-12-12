@@ -104,34 +104,77 @@ func TestRuleMatching(t *testing.T) {
 }
 
 func TestItemsAreDecidedOnlyByRulesNamingThem(t *testing.T) {
-	batch := fault.Call{Method: "s3.DeleteObjects", Resource: "bucket"}
-	item := fault.Call{Method: batch.Method, Resource: "bucket/key"}
+	const method = "s3.DeleteObjects"
+	batch := fault.Call{Method: method, Resource: "bucket"}
 	in := fault.New().Add(
-		fault.Rule{Method: batch.Method, Nth: 2, Fault: fault.Unavailable()},
-		fault.Rule{Method: batch.Method, Resource: item.Resource, Nth: 2, Fault: fault.Reject(http.StatusNotFound, "NoSuchVersion")},
+		fault.Rule{Method: method, Nth: 2, Fault: fault.Unavailable()},
+		fault.Rule{Method: method, Resource: "bucket/key", Nth: 2, Fault: fault.Reject(http.StatusNotFound, "NoSuchVersion")},
 	).Random(1, fault.LoseResponse())
 	if _, ok := in.Decide(batch); !ok {
 		t.Fatal("the random rate skipped a call")
 	}
-	if f, ok := in.DecideItem(item); ok {
+	if f, ok := in.DecideItem(method, "bucket/key"); ok {
 		t.Fatalf("DecideItem = %v before the rule's second match", f)
 	}
-	if f, ok := in.DecideItem(item); !ok || f.Reason != "NoSuchVersion" {
+	if f, ok := in.DecideItem(method, "bucket/key"); !ok || f.Reason != "NoSuchVersion" {
 		t.Fatalf("DecideItem = %v, %v, want the rule naming the item", f, ok)
 	}
-	if f, ok := in.DecideItem(fault.Call{Method: batch.Method, Resource: "bucket/other"}); ok {
+	if f, ok := in.DecideItem(method, "bucket/other"); ok {
 		t.Fatalf("DecideItem = %v for an item no rule names", f)
 	}
 	if f, _ := in.Decide(batch); f.Mode != fault.ModeReject {
 		t.Fatalf("Decide = %v, want the call's second match to fire despite its items", f)
 	}
 	got := in.Injected()
-	if len(got) != 3 || got[1].Seq != 1 || got[1].Call != item || got[2].Seq != 2 {
+	if len(got) != 3 || got[1].Seq != 1 || got[1].Call != (fault.Call{Method: method, Resource: "bucket/key"}) || got[2].Seq != 2 {
 		t.Fatalf("Injected = %v", got)
 	}
 	var none *fault.Injector
-	if _, ok := none.DecideItem(item); ok {
+	if _, ok := none.DecideItem(method, "bucket/key"); ok {
 		t.Fatal("a nil injector decided an item")
+	}
+}
+
+func TestOnlyRulesForTheBatchMethodItselfDecideItems(t *testing.T) {
+	object := fault.Call{Method: "s3.DeleteObject", Resource: "bucket/key"}
+	for _, method := range []string{"", "s3.*"} {
+		in := fault.New().Add(fault.Rule{Method: method, Resource: "bucket/key", Nth: 1, Fault: fault.Unavailable()})
+		if f, ok := in.DecideItem("s3.DeleteObjects", "bucket/key"); ok {
+			t.Errorf("a rule for %q decided an item: %v", method, f)
+		}
+		if _, ok := in.Decide(object); !ok {
+			t.Errorf("a rule for %q did not fire on its first call: an item counted toward its Nth", method)
+		}
+	}
+}
+
+func TestItemRulesCountEveryNameTheyMatch(t *testing.T) {
+	const method = "s3.DeleteObjects"
+	names := []string{"bucket/key?versionId=v", "bucket/key"}
+	in := fault.New().Add(
+		fault.Rule{Method: method, Resource: names[1], Nth: 2, Fault: fault.Reject(http.StatusServiceUnavailable, "SlowDown")},
+		fault.Rule{Method: method, Resource: names[0], Times: 1, Fault: fault.Reject(http.StatusNotFound, "NoSuchVersion")},
+	)
+	var reasons []string
+	for range 3 {
+		f, _ := in.DecideItem(method, names...)
+		reasons = append(reasons, f.Reason)
+	}
+	if want := []string{"NoSuchVersion", "SlowDown", ""}; !slices.Equal(reasons, want) {
+		t.Fatalf("reasons = %q, want %q: the version's rule decides first, and the key's counts the item it lost", reasons, want)
+	}
+	if got := in.Injected(); len(got) != 2 || got[0].Call.Resource != names[0] || got[1].Call.Resource != names[1] {
+		t.Fatalf("Injected = %v", got)
+	}
+
+	in = fault.New().Add(
+		fault.Rule{Method: method, Resource: names[1], Times: 1, Fault: fault.Reject(http.StatusServiceUnavailable, "SlowDown")},
+		fault.Rule{Method: method, Resource: names[0], Times: 1, Fault: fault.Reject(http.StatusNotFound, "NoSuchVersion")},
+	)
+	first, _ := in.DecideItem(method, names...)
+	second, _ := in.DecideItem(method, names...)
+	if first.Reason != "NoSuchVersion" || second.Reason != "SlowDown" {
+		t.Fatalf("reasons = %q, %q: a rule naming the version decides before an earlier one naming the key", first.Reason, second.Reason)
 	}
 }
 

@@ -312,18 +312,16 @@ func (s *Server) deleteObjects(c *call) (*reply, *apiError) {
 	return &reply{body: out}, nil
 }
 
-// keyFault is the fault for one key of a DeleteObjects call: a rule naming its version, as bucket/key?versionId=v, decides before one naming the key.
+// keyFault is the fault for one key of a DeleteObjects call, which a rule naming its version decides before one naming the key.
 func (s *Server) keyFault(bucket string, o objectIdentifierXML) (fault.Fault, bool) {
 	if s.faults == nil {
 		return fault.Fault{}, false
 	}
-	resource := bucket + "/" + o.Key
-	if o.VersionID != "" {
-		if f, ok := s.faults.DecideItem(fault.Call{Method: "s3.DeleteObjects", Resource: resource + "?versionId=" + o.VersionID}); ok {
-			return f, true
-		}
+	key := bucket + "/" + o.Key
+	if o.VersionID == "" {
+		return s.faults.DecideItem("s3.DeleteObjects", key)
 	}
-	return s.faults.DecideItem(fault.Call{Method: "s3.DeleteObjects", Resource: resource})
+	return s.faults.DecideItem("s3.DeleteObjects", key+"?versionId="+o.VersionID, key)
 }
 
 type listVersionsXML struct {

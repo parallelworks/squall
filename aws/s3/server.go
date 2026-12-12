@@ -191,14 +191,16 @@
 // (always 503).
 //
 // S3 answers DeleteObjects in one response, which a rule with no Resource,
-// or with the bucket's, rejects, loses or fails whole. A rule whose Resource
+// or with the bucket's, rejects, loses or fails whole. A rule for
+// "s3.DeleteObjects" itself, not a prefix such as "s3.*", whose Resource
 // names one of its keys, as "bucket/key", or one version of it, as
 // "bucket/key?versionId=v", instead fails that key alone
 // ([fault.Injector.DecideItem]): its entry in the result is an Error whose
 // Code is the fault's Reason, mapped as above, so any code passes, and whose
 // Message is the fault's, while the other keys proceed. A key is put to the
-// rules only once its own checks and the policy's pass, and a rule naming
-// its version decides before one naming the key. A [fault.ModeFailAfter]
+// rules only once its own checks and the policy's pass. A rule naming its
+// version decides before one naming the key, and both count the key toward
+// their Nth. A [fault.ModeFailAfter]
 // fault deletes the key first where it can be deleted, as S3 can report an
 // error for a delete that took effect. Every other mode, a lost response or
 // a delay included, fails the key as [fault.ModeReject] does and keeps it,

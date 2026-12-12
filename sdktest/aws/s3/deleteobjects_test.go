@@ -1,6 +1,7 @@
 package s3_test
 
 import (
+	"cmp"
 	"net/http"
 	"slices"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/parallelworks/squall/aws/s3"
 	"github.com/parallelworks/squall/fault"
+	"github.com/parallelworks/squall/sdktest/internal/sdkerr"
 )
 
 // keysLeft returns the keys bucket still holds versions of, and the version IDs of key.
@@ -113,7 +115,7 @@ func TestAKeysLostResponseFailsOnlyTheKey(t *testing.T) {
 }
 
 func TestAWholeDeleteObjectsRuleDecidesNoKey(t *testing.T) {
-	faults := fault.New().Add(fault.Rule{Method: "s3.DeleteObjects", Nth: 1, Fault: fault.LoseResponse()})
+	faults := fault.New().Add(fault.Rule{Method: "s3.DeleteObjects", Fault: fault.LoseResponse()})
 	s := s3.New(s3.WithFaults(faults))
 	if _, err := s.PutBucket(s3.Bucket{Name: "data", Region: "us-east-1"}); err != nil {
 		t.Fatal(err)
@@ -132,6 +134,35 @@ func TestAWholeDeleteObjectsRuleDecidesNoKey(t *testing.T) {
 		t.Fatalf("left %+v after a lost delete that took effect", left)
 	}
 	if injected := faults.Injected(); len(injected) != 1 || injected[0].Call.Resource != "data" {
-		t.Fatalf("injected = %v", injected)
+		t.Fatalf("injected = %v, want the call alone, since a rule naming no key never decides one", injected)
+	}
+}
+
+func TestAKeyRuleForOtherMethodsLeavesABatchAlone(t *testing.T) {
+	for _, method := range []string{"s3.*", ""} {
+		t.Run(cmp.Or(method, "every method"), func(t *testing.T) {
+			faults := fault.New().Add(fault.Rule{Method: method, Resource: "data/a", Times: 1, Fault: fault.Reject(http.StatusForbidden, "AccessDenied")})
+			s := s3.New(s3.WithFaults(faults))
+			if _, err := s.PutBucket(s3.Bucket{Name: "data", Region: "us-east-1"}); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"a", "b"} {
+				if _, err := s.PutObject("data", key, []byte(key)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := newClient(t, s, "us-east-1")
+			out, err := c.DeleteObjects(t.Context(), &awss3.DeleteObjectsInput{Bucket: aws.String("data"), Delete: &types.Delete{Objects: []types.ObjectIdentifier{{Key: aws.String("a")}, {Key: aws.String("b")}}}})
+			if err != nil || len(out.Errors) != 0 || len(out.Deleted) != 2 || len(s.ObjectVersions("data")) != 0 {
+				t.Fatalf("delete objects = %+v, %v", out, err)
+			}
+			_, err = c.DeleteObject(t.Context(), &awss3.DeleteObjectInput{Bucket: aws.String("data"), Key: aws.String("a")})
+			if sdkerr.AWSCode(err) != "AccessDenied" {
+				t.Fatalf("delete object = %v, want the rule's one firing still unspent", err)
+			}
+			if injected := faults.Injected(); len(injected) != 1 || injected[0].Call.Method != "s3.DeleteObject" {
+				t.Fatalf("injected = %v", injected)
+			}
+		})
 	}
 }
