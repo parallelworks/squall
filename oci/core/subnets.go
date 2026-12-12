@@ -89,7 +89,7 @@ func (s *Server) createSubnet(c *oci.Call) (oci.Reply, *oci.Error) {
 	}
 	for _, id := range sortedKeys(s.subnets) {
 		other := s.subnets[id].val
-		if other.VcnID != v.val.ID {
+		if other.VcnID != v.val.ID || other.LifecycleState == "TERMINATED" {
 			continue
 		}
 		if netip.MustParsePrefix(other.CidrBlock).Overlaps(cidr) {
@@ -174,7 +174,7 @@ func (s *Server) deleteSubnet(c *oci.Call) (oci.Reply, *oci.Error) {
 			return "PrivateIp", id
 		}
 		return "", ""
-	}, s.dropSubnet)
+	}, func(id string) { finishDelete(s, s.subnets[id], func() { s.dropSubnet(id) }) })
 }
 
 // PrivateIPRequest asks for a private IP in a subnet for a resource another

@@ -34,7 +34,10 @@
 //     or update, get, list on a VM and delete);
 //   - Microsoft.Compute scale sets in the Uniform orchestration mode: create
 //     or update, update, get, list in a group, delete and delete instances,
-//     and their VMs (list, get, and update with their data disks);
+//     and their VMs (list, get, and update with their data disks); and in the
+//     Flexible mode, with or without a scaling profile: create or update,
+//     update tags, get, list in a group and delete, with VMs that join one
+//     when they are created;
 //   - Microsoft.Compute resource SKUs: list, as [WithResourceSKUs] sets them;
 //   - Microsoft.Compute Marketplace VM images: a location's publishers, a
 //     publisher's offers, an offer's SKUs and a SKU's versions (list), and a
@@ -171,7 +174,7 @@
 //     names match without regard to case. Tags are not validated. Fields the
 //     server only records keep the JSON the caller sent; fields it does not
 //     know are rejected with InvalidRequestContent, and values it does not
-//     model, such as a Flexible scale set, with BadRequest.
+//     model, such as a Flexible scale set's capacity, with BadRequest.
 //   - A virtual network PUT replaces its subnets: properties.subnets creates
 //     or updates those it lists and deletes the rest, failing with
 //     InUseSubnetCannotBeDeleted when one holds an address. A subnet takes
@@ -495,7 +498,7 @@
 //     sku.capacity creates VMs, each with the network interfaces and public
 //     IP addresses its profile describes; lowering it deletes the newest,
 //     whatever the scaleInPolicy. Overprovisioning is not modeled. A new
-//     scale set needs a sku with a name. One created without a capacity
+//     Uniform scale set needs a sku with a name. One created without a capacity
 //     starts with no VMs, as a Flexible one does in Azure; for Uniform, both
 //     are inferred. A PUT to an existing one that leaves out sku keeps its
 //     sku and capacity. One that gives a sku without a capacity fails, as
@@ -508,6 +511,47 @@
 //     with PropertyChangeNotAllowed. A PATCH takes sku and tags only.
 //     Deleting instances that do not exist fails with InvalidParameter and
 //     deletes nothing. Scale set VMs are always running.
+//   - A scale set is Uniform unless its orchestrationMode is Flexible. A
+//     Flexible one may leave out the scaling profile and sku, as Microsoft
+//     documents and its vmss-flexible-orchestration-manual-add-vm quickstart
+//     template does, and then shows no sku. One with a virtualMachineProfile
+//     needs a sku with a name, as a Uniform one does, and shows the profile
+//     and sku it was given, but its sku.capacity must be 0: the VMs a
+//     capacity creates are not modeled, so a higher one, a PATCH of its sku,
+//     adding or removing its profile, and the scale set VM API (its
+//     virtualMachines, their IP configurations, and deleting instances) fail
+//     with BadRequest. A Flexible scale set shows no default upgradePolicy,
+//     as the REST API's Flexible examples show none. Its orchestrationMode
+//     cannot change, as Microsoft documents: a PUT that changes it fails with
+//     409 PropertyChangeNotAllowed naming orchestrationMode, the code,
+//     status and message Compute answers for other properties that cannot
+//     change, which for this one are inferred; a PUT that leaves it out keeps
+//     it, which is inferred. overprovision true and a system-assigned
+//     identity, which Microsoft lists as unsupported in the Flexible mode
+//     without documenting the error, fail with BadRequest; the other
+//     parameters it lists, such as singlePlacementGroup, are recorded, not
+//     checked.
+//   - A VM joins a Flexible scale set when it is created with a
+//     virtualMachineScaleSet that names it, and shows it there. Of the
+//     errors Microsoft documents for attaching a VM, a scale set the server
+//     does not hold fails with 404 NotFound "The Virtual Machine Scale Set
+//     '{id}' referenced by the Virtual Machine does not exist.", whose status
+//     and code are inferred; a Uniform one with 409 OperationNotAllowed, whose
+//     status is inferred; and one whose singlePlacementGroup is not false with
+//     400 VmssDoesNotSupportAttachingWithSpg, with the message Microsoft
+//     documents for attaching an existing VM; that a new VM gets it, and the
+//     status, are inferred. A scale set in another group or location, zones
+//     that do not fit its own (a regional VM joins a regional scale set, a
+//     zonal one a scale set in its zone) and an availabilitySet alongside,
+//     which Microsoft rules out without documenting the errors, fail with
+//     BadRequest. platformFaultDomain is recorded, not checked. An update
+//     that leaves out virtualMachineScaleSet keeps it, which is inferred, and
+//     one that names another scale set fails with 409
+//     PropertyChangeNotAllowed, as Microsoft documents; attaching an existing
+//     VM and detaching one are not modeled and fail with BadRequest. A
+//     Flexible scale set's sku.capacity does not count its VMs. Deleting one
+//     while a VM is in it fails with BadRequest, as what Azure does with its
+//     VMs is not modeled.
 //   - Resource SKUs list those [WithResourceSKUs] sets, none by default, each
 //     in one location, as Azure lists them. The list takes the one $filter
 //     Azure supports, location eq '{location}', matching locations without

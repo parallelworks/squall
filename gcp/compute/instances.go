@@ -24,6 +24,18 @@ const (
 	statusTerminated   = "TERMINATED"
 	statusSuspending   = "SUSPENDING"
 	statusSuspended    = "SUSPENDED"
+	statusPendingStop  = "PENDING_STOP"
+	// statusDeprovisioning is in the API's enum, but no documented
+	// transition passes through it, so only Server.PutInstance sets it.
+	statusDeprovisioning = "DEPROVISIONING"
+
+	targetStopped = "STOPPED"
+	targetDeleted = "DELETED"
+
+	// The API's bounds and default for a graceful shutdown's maxDuration, in seconds.
+	minGracePeriod     = 1
+	maxGracePeriod     = 6 * 60 * 60
+	defaultGracePeriod = 10 * 60
 
 	maxNetworkInterfaces = 8
 	maxBulkCount         = 1000
@@ -40,6 +52,7 @@ type Instance struct {
 	Tags                       Tags               `json:"tags"`
 	MachineType                string             `json:"machineType"`
 	Status                     string             `json:"status"`
+	ResourceStatus             *ResourceStatus    `json:"resourceStatus,omitzero"`
 	Zone                       string             `json:"zone"`
 	CanIPForward               bool               `json:"canIpForward"`
 	NetworkInterfaces          []NetworkInterface `json:"networkInterfaces,omitzero"`
@@ -96,13 +109,38 @@ type ServiceAccount struct {
 
 // Scheduling is an instance's scheduling options.
 type Scheduling struct {
-	OnHostMaintenance         string          `json:"onHostMaintenance,omitzero"`
-	AutomaticRestart          *bool           `json:"automaticRestart,omitzero"`
-	Preemptible               bool            `json:"preemptible"`
-	ProvisioningModel         string          `json:"provisioningModel,omitzero"`
-	InstanceTerminationAction string          `json:"instanceTerminationAction,omitzero"`
-	MaxRunDuration            json.RawMessage `json:"maxRunDuration,omitzero"`
-	NodeAffinities            json.RawMessage `json:"nodeAffinities,omitzero"`
+	OnHostMaintenance         string            `json:"onHostMaintenance,omitzero"`
+	AutomaticRestart          *bool             `json:"automaticRestart,omitzero"`
+	Preemptible               bool              `json:"preemptible"`
+	ProvisioningModel         string            `json:"provisioningModel,omitzero"`
+	InstanceTerminationAction string            `json:"instanceTerminationAction,omitzero"`
+	MaxRunDuration            json.RawMessage   `json:"maxRunDuration,omitzero"`
+	NodeAffinities            json.RawMessage   `json:"nodeAffinities,omitzero"`
+	GracefulShutdown          *GracefulShutdown `json:"gracefulShutdown,omitzero"`
+}
+
+// GracefulShutdown gives an instance's guest OS up to MaxDuration, 10
+// minutes when it is nil, to finish its work when the instance is stopped or
+// deleted.
+type GracefulShutdown struct {
+	Enabled     bool      `json:"enabled"`
+	MaxDuration *Duration `json:"maxDuration,omitzero"`
+}
+
+// ResourceStatus is what the API reports of an instance's state beyond its
+// status: here, only the shutdown in progress.
+type ResourceStatus struct {
+	ShutdownDetails *ShutdownDetails `json:"shutdownDetails,omitzero"`
+}
+
+// ShutdownDetails describe a stop or delete that began with a graceful
+// shutdown: StopState is PENDING_STOP and then STOPPING, and TargetState is
+// STOPPED or DELETED.
+type ShutdownDetails struct {
+	MaxDuration      *Duration `json:"maxDuration,omitzero"`
+	RequestTimestamp string    `json:"requestTimestamp,omitzero"`
+	StopState        string    `json:"stopState,omitzero"`
+	TargetState      string    `json:"targetState,omitzero"`
 }
 
 // NetworkInterface is one of an instance's network interfaces.
@@ -236,7 +274,7 @@ func (s *Server) newInstance(zone, region, name, field string, props Instance, b
 	inst.Kind, inst.ID, inst.Name = "compute#instance", s.newID(), name
 	inst.CreationTimestamp = timestamp(s.now())
 	inst.Zone, inst.SelfLink = selfLinkBase+zone, selfLinkBase+path
-	inst.Status, inst.StartRestricted = statusProvisioning, false
+	inst.Status, inst.ResourceStatus, inst.StartRestricted = statusProvisioning, nil, false
 	inst.LastStartTimestamp, inst.LastStopTimestamp, inst.LastSuspendedTimestamp, inst.op = "", "", "", nil
 	inst.LabelFingerprint = fingerprint(inst.Labels)
 	inst.Tags.Fingerprint = hash(inst.Tags.Items)
@@ -286,6 +324,12 @@ func validateScheduling(field string, sch *Scheduling) *apiError {
 	} {
 		if !slices.Contains(strings.Fields(check.allowed), check.value) {
 			return invalid("Invalid value for field '%s.%s': '%s'.", field, check.name, check.value)
+		}
+	}
+	if gs := sch.GracefulShutdown; gs != nil && gs.MaxDuration != nil {
+		d := *gs.MaxDuration
+		if d.Nanos < 0 || d.Nanos > 999_999_999 || d.Seconds < minGracePeriod || d.Seconds > maxGracePeriod || d.Seconds == maxGracePeriod && d.Nanos > 0 {
+			return invalid("Invalid value for field '%s.gracefulShutdown.maxDuration': '%ds %dns'. The graceful shutdown must last from %d second to %d seconds.", field, d.Seconds, d.Nanos, minGracePeriod, maxGracePeriod)
 		}
 	}
 	return nil

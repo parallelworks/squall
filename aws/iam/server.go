@@ -35,9 +35,11 @@
 //     and no Resource, else it fails with MalformedPolicyDocument; principals
 //     are not checked. A trust policy over 2,048 characters, not counting
 //     white space, fails with LimitExceeded, as the default quota does.
-//   - Inline policies, instance profiles, permissions boundaries and
-//     service-linked roles are not modeled, so DeleteRole fails with
-//     DeleteConflict only while managed policies are attached.
+//   - Instance profiles, permissions boundaries and service-linked roles are
+//     not modeled, nor are inline policies beyond those
+//     [Server.PutPrincipalPolicy] gives a principal for simulation, so
+//     DeleteRole fails with DeleteConflict only while managed policies are
+//     attached.
 //   - Managed policies are not created through the API. Any well-formed AWS
 //     managed policy ARN, arn:aws:iam::aws:policy/ and a path and name,
 //     attaches, so a typo in one is not caught; a customer managed policy in
@@ -52,20 +54,42 @@
 // SimulatePrincipalPolicy:
 //
 //   - It answers for a user, group or role that [WithPrincipal] or
-//     [Server.PutPrincipal] grants an [access.Policy], each of ActionNames
-//     allowed when the policy grants the action and implicitDeny otherwise.
-//     A role the server holds that has no such grant is denied every action,
-//     since the managed policies attached to it are only names. A principal
-//     is found by its kind and name, without regard to case or path; another
-//     one fails with NoSuchEntity, and an ARN that names no user, group or
-//     role, such as an assumed role's or the root user's, with InvalidInput.
-//     Explicit denies, conditions and resources are not modeled.
+//     [Server.PutPrincipal] grants an [access.Policy], or that
+//     [WithPrincipalPolicy] or [Server.PutPrincipalPolicy] gives inline
+//     policies: JSON identity policies whose statements Allow or Deny an
+//     Action or NotAction on the Resource "*". As IAM's policy evaluation
+//     logic decides, each of ActionNames is explicitDeny when a Deny
+//     statement covers it, even if a statement or the grant allows it,
+//     allowed when an Allow statement or the grant covers it, and
+//     implicitDeny otherwise. Statements match actions without regard to
+//     case, with IAM's * and ? wildcards. A role the server holds that has
+//     neither a grant nor inline policies is denied every action, since the
+//     managed policies attached to it are only names. A principal is found by
+//     its kind and name, without regard to case or path; another one fails
+//     with NoSuchEntity, and an ARN that names no user, group or role, such
+//     as an assumed role's or the root user's, with InvalidInput. Conditions,
+//     resources other than "*", managed policies' documents, permissions
+//     boundaries, service control policies and the policies of a user's
+//     groups are not modeled.
 //   - Each action gets one result for the resource "*", in the order given,
-//     with no matched statements or missing context values. An action name
-//     with a wildcard (* or ?) or without a service prefix fails with
-//     InvalidInput; the message is the stand-in's own. ResourceArns,
-//     ResourcePolicy, PolicyInputList, ContextEntries and the other optional
-//     inputs are rejected as unsupported.
+//     with no missing context values. Its MatchedStatements are the inline
+//     policy statements that decided it, only the Deny statements when any
+//     applies, each with the policy's name as SourcePolicyId and the
+//     principal's kind (user, group or role) as SourcePolicyType, as IAM
+//     reports an inline policy. An action the access.Policy grant alone
+//     allows matches no statement. A statement's StartPosition is just after
+//     the [ or , before it, or the : of a lone Statement, and its EndPosition
+//     just after its closing brace, lines and columns counted from 1
+//     (inferred from the AWS CLI reference's example). An action name with a
+//     wildcard (* or ?) or without a service prefix fails with InvalidInput;
+//     the message is the stand-in's own. ResourceArns, ResourcePolicy,
+//     PolicyInputList, ContextEntries and the other optional inputs are
+//     rejected as unsupported.
+//   - A principal's grant and inline policies decide only what
+//     SimulatePrincipalPolicy answers. What a caller may do, on this server
+//     or another AWS stand-in, is what that server's WithPolicy option
+//     grants, and an [access.Policy] has no Deny, so an explicit deny shows
+//     only in simulation.
 //   - Results page 100 to a response unless MaxItems sets 1 to 1,000, with
 //     IsTruncated and a Marker for the rest, as the API reference describes.
 //     The Marker is the stand-in's own opaque value, good for the same
@@ -130,7 +154,7 @@ type Server struct {
 	account             string
 	attachedPolicyLimit int
 	now                 func() time.Time
-	seeds               []principalSeed
+	seeds               []func() error
 	actions             map[string]action
 	requests            atomic.Uint64
 
@@ -138,7 +162,7 @@ type Server struct {
 	nextID     uint64
 	roles      map[string]*Role
 	policies   map[string]bool
-	principals map[string]*access.Policy
+	principals map[string]*principal
 }
 
 // Option configures a [Server].
@@ -177,7 +201,7 @@ func New(opts ...Option) *Server {
 		now:                 time.Now,
 		roles:               map[string]*Role{},
 		policies:            map[string]bool{},
-		principals:          map[string]*access.Policy{},
+		principals:          map[string]*principal{},
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -186,7 +210,7 @@ func New(opts ...Option) *Server {
 		panic(fmt.Sprintf("squall: account ID %q is not 12 digits", s.account))
 	}
 	for _, seed := range s.seeds {
-		if err := s.PutPrincipal(seed.arn, seed.policy); err != nil {
+		if err := seed(); err != nil {
 			panic("squall: " + err.Error())
 		}
 	}

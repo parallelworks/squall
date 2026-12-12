@@ -118,6 +118,73 @@ func TestCredentialCheckSimulatesTheCallersPermissions(t *testing.T) {
 	}
 }
 
+// A Deny statement in one of the role's inline policies wins over the
+// grant, on every page the SDK's paginator reads.
+func TestAnExplicitDenyWinsOverTheGrant(t *testing.T) {
+	const guardrails = `{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "NoTeardown", "Effect": "Deny", "Action": ["ec2:Terminate*", "ec2:Delete*"], "Resource": "*"}
+  ]
+}`
+	s := iam.New()
+	c := newClient(t, s)
+	role := aws.ToString(createRole(t, c, "Builder").Arn)
+	if err := s.PutPrincipal(role, access.Allow("ec2:*")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutPrincipalPolicy(role, "Guardrails", guardrails); err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 150)
+	want := make([]types.PolicyEvaluationDecisionType, len(names))
+	for i := range names {
+		switch i % 30 {
+		case 29:
+			names[i], want[i] = "ec2:TerminateInstances", types.PolicyEvaluationDecisionTypeExplicitDeny
+		case 14:
+			names[i], want[i] = "s3:DeleteBucket", types.PolicyEvaluationDecisionTypeImplicitDeny
+		default:
+			names[i], want[i] = fmt.Sprintf("ec2:Action%03d", i), types.PolicyEvaluationDecisionTypeAllowed
+		}
+	}
+	p := awsiam.NewSimulatePrincipalPolicyPaginator(c, &awsiam.SimulatePrincipalPolicyInput{PolicySourceArn: &role, ActionNames: names},
+		func(o *awsiam.SimulatePrincipalPolicyPaginatorOptions) { o.Limit = 40 })
+	var got []types.EvaluationResult
+	pages := 0
+	for p.HasMorePages() {
+		page, err := p.NextPage(t.Context())
+		if err != nil {
+			t.Fatalf("page %d: %v", pages+1, err)
+		}
+		pages++
+		got = append(got, page.EvaluationResults...)
+	}
+	if len(got) != len(names) || pages != 4 {
+		t.Fatalf("%d results in %d pages, want %d in 4", len(got), pages, len(names))
+	}
+	for i, r := range got {
+		if aws.ToString(r.EvalActionName) != names[i] || r.EvalDecision != want[i] {
+			t.Errorf("result %d = %s %s, want %s %s", i, aws.ToString(r.EvalActionName), r.EvalDecision, names[i], want[i])
+		}
+		if want[i] != types.PolicyEvaluationDecisionTypeExplicitDeny {
+			if len(r.MatchedStatements) != 0 {
+				t.Errorf("%s matched %d statements", names[i], len(r.MatchedStatements))
+			}
+			continue
+		}
+		if len(r.MatchedStatements) != 1 {
+			t.Fatalf("%s matched %d statements, want the Deny", names[i], len(r.MatchedStatements))
+		}
+		st := r.MatchedStatements[0]
+		if aws.ToString(st.SourcePolicyId) != "Guardrails" || st.SourcePolicyType != types.PolicySourceTypeRole ||
+			st.StartPosition == nil || *st.StartPosition != (types.Position{Line: 3, Column: 17}) ||
+			st.EndPosition == nil || *st.EndPosition != (types.Position{Line: 4, Column: 106}) {
+			t.Errorf("%s matched %s %s from %+v to %+v", names[i], aws.ToString(st.SourcePolicyId), st.SourcePolicyType, st.StartPosition, st.EndPosition)
+		}
+	}
+}
+
 func TestSimulationOfRolesAndUnknownPrincipals(t *testing.T) {
 	s := iam.New()
 	c := newClient(t, s)
