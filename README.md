@@ -32,7 +32,7 @@ failure replays from its seed.
 | [`aws/sagemaker`](https://pkg.go.dev/github.com/parallelworks/squall/aws/sagemaker) | Amazon SageMaker AI: Studio domains (create with a home file system, domain security group and URL, describe, list with pages, delete with a retention policy), user profiles (create, describe, list with domain and name filters and pages, delete), spaces and apps (list with filters and pages, delete, with deleted apps listed as Deleted), endpoints, feature groups and monitoring schedules (list with filters, sorting and pages, delete), tags (list) and presigned domain URLs. Domains, profiles and the rest move from Pending to InService and from Deleting to gone as describes and lists see them, deletes that SageMaker refuses while something depends on the resource fail with ResourceInUse, and a check stands in for an execution role IAM has not yet propagated. |
 | [`aws/sts`](https://pkg.go.dev/github.com/parallelworks/squall/aws/sts) | AWS Security Token Service: the caller's identity (GetCallerIdentity), the account, ARN and user ID the test gives each access key. |
 | [`azure/arm`](https://pkg.go.dev/github.com/parallelworks/squall/azure/arm) | Azure Resource Manager: resource groups (get, create or update, list with tag filters, list the resources in one, delete with everything in them that nothing outside uses, and validate and move resources between them), tags at a group's or resource's scope (get, and update by merging, replacing or deleting tags), virtual machines (create or update, get, list in a group or a subscription, instance view, deallocate, start, delete) and their extensions (create or update, get, list, delete), Uniform scale sets (create or update, update, get, list, delete, delete instances) and their VMs (list, get, and update with their data disks), Flexible scale sets with or without a scaling profile (create or update, update tags, get, list, delete) that VMs join when they are created, managed disks (VM OS disks included) and snapshots, with cross-region incremental snapshot copies whose completionPercent climbs to 100, Azure Compute Gallery galleries, image definitions and image versions with their replication status and deletion blocked before end of life, Marketplace VM images (publishers, offers, SKUs and versions), virtual networks and their subnets, NAT gateways, public load balancers with backend pools and outbound rules, network security groups, network interfaces and public IP addresses, private endpoints checked against their target and group ID with the network interface each makes, the IP configurations of scale set VMs, private DNS zones, virtual network links and A record sets, resource provider registration, storage accounts with their blob containers (soft-deleted ones listed, legal holds and immutability policies that block deletes), file shares with usage stats, snapshots and soft delete, queues and tables, Azure NetApp Files accounts, capacity pools, volumes, volume snapshots, caches, backup vaults with their backups, backup policies, snapshot policies and volume groups, the Blob service's data plane (containers, and block blobs put, listed with versions, snapshots, soft-deleted and uncommitted blobs, and deleted) with RBAC data actions and account network rules, Cost Management exports at a subscription's scope, Log Analytics workspaces (create or update, recover, get, list, delete with soft deletion) and the default workspace Application Insights makes for a component that names none, Cognitive Services deployments with partner model attestations, the caller's effective permissions at a subscription's, group's or resource's scope, Azure Policy modify assignments that force a property on every write of a type, lists that page as Azure pages them, with `$maxpagesize` and a configurable page size, and long-running operations to poll. |
-| [`azure/graph`](https://pkg.go.dev/github.com/parallelworks/squall/azure/graph) | Microsoft Graph: the organization (list), a directory's domains (list) and users (create with Microsoft Entra's name and password rules, get by ID or user principal name, delete, permanently delete once deleted), with application permissions checked as Graph documents them. |
+| [`azure/graph`](https://pkg.go.dev/github.com/parallelworks/squall/azure/graph) | Microsoft Graph: the organization (list), a directory's domains (list) and users (create with Microsoft Entra's name and password rules, get by ID or user principal name, delete, permanently delete once deleted), with application permissions checked as Graph documents them, and Microsoft Entra ID's token endpoint, which gives the applications a test registers app-only Graph tokens through the client credentials grant, with Entra's errors, whose `roles` are the permissions granted, and which Graph can be made to require. |
 | [`gcp/bigquery`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/bigquery) | BigQuery: datasets (insert with the API's ID and label rules, get, list with pages, patch friendly name, description and labels with etag checks, delete refusing a dataset that holds tables unless `deleteContents`), optionally refused in a project where a `gcp/serviceusage` server has not enabled the API. |
 | [`gcp/compute`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/compute) | Compute Engine: instances (bulkInsert, insert, get, list, aggregatedList, delete, stop, start, setLabels, setMachineType, addAccessConfig, attachDisk, detachDisk) with graceful shutdown through `PENDING_STOP`, disks (get, list, aggregatedList, insert, delete), snapshots (insert, get, list, delete), zones, regional addresses (get, list, insert, delete, setLabels) that are `RESERVING` while their insert runs, resource policies, instance templates, routes, custom mode VPC networks with their default route, subnetworks with secondary ranges, routers with Cloud NAT (insert, get, patch, delete, list, aggregatedList), firewalls, global addresses, likewise, including ranges for private services access, and zone, region and global operations (get, wait). |
 | [`gcp/filestore`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/filestore) | Filestore: instances (create with the API's tier, capacity, ID, file share, NFS export and network rules, get, list in a location or every location with pages, delete) that end in `ERROR` when their create fails, with blocks of addresses on their network that do not overlap, optionally checked against a `gcp/compute` server's networks and peered there, required to have a `gcp/servicenetworking` connection for private services access, and refused in a project where a `gcp/serviceusage` server has not enabled the API, and their long-running operations (get, list, delete, cancel). |
@@ -1199,6 +1199,47 @@ For Microsoft Graph:
   mark with `isInitial`, is the directory's `onmicrosoft.com` domain,
   whichever domain is the default, as Microsoft Entra documents; that it is
   the first such domain `WithDomains` sets is inferred.
+- `srv.Authority()` is the Microsoft Entra authority host for the
+  applications `WithApplication` registers: the
+  [client credentials grant](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow)
+  with a client secret, in the body or with HTTP Basic authentication, at
+  `POST /{tenant}/oauth2/v2.0/token`, and the tenant's OpenID Connect
+  metadata, which MSAL reads first. azidentity takes only an https authority,
+  so serve it with `httptest.NewTLSServer` and give
+  `azidentity.NewClientSecretCredential` the server's URL as the cloud's
+  `ActiveDirectoryAuthorityHost`, `srv.Client()` as its transport, and
+  `DisableInstanceDiscovery`. The tenant is the organization's ID or a
+  verified domain; `common` and the other multi-tenant names, certificates
+  and federated credentials, and other grants are not served.
+- A token request is checked in the order Microsoft Entra checks it, with the
+  [error body](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes)
+  and the status, `error` and AADSTS code and message Entra answers: a
+  missing parameter (AADSTS900144, or AADSTS7000216 for the secret and
+  AADSTS90014 for the scope), another grant (`unsupported_grant_type`
+  AADSTS70003), a scope that is not one resource's `/.default`
+  (`invalid_scope` AADSTS1002012 or AADSTS70011), an unknown tenant
+  (AADSTS90002), an unknown client (AADSTS700016), a wrong secret (401
+  `invalid_client` AADSTS7000215), and a resource other than Microsoft Graph
+  (`invalid_resource` AADSTS500011), even one Entra issues tokens for; the
+  order of the last three is inferred. `correlation_id` is the
+  `client-request-id` the client sent.
+- A token is a JWT with the
+  [claims](https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference)
+  of a v1.0 app-only Graph token (`aud`, `iss`, `tid`, `appid`, `oid`,
+  `idtyp: app`, `iat`, `nbf`, `exp` and more) that lasts 3599 seconds on the
+  server's clock. Its `roles` are the Graph application permissions the
+  server's policy grants, so a client that reads them sees what the stand-in
+  lets it do: those granted by name, then those a call here needs that a
+  wildcard covers, which without a policy is all of them, and no `roles`
+  claim when there are none. Microsoft signs Graph's tokens in a format only
+  Graph can validate and tells clients to treat access tokens as opaque;
+  squall signs them with HS256 and a key each server makes at random, so
+  they parse as JWTs but only the server that issued them can verify them.
+- Graph accepts any bearer token unless `WithTokenCheck` is given; then it
+  accepts only tokens the server's authority issued that have not expired on
+  its clock, and answers others with 401 `InvalidAuthenticationToken` and
+  the messages Graph answers. A token request's fault method name is
+  `entra.token`, and its resource is the client ID.
 
 For OpenStack:
 

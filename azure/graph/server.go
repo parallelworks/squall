@@ -5,17 +5,21 @@
 // answers the v1.0 REST calls the SDK makes, at /v1.0 under the server's URL.
 // Serve it with [net/http/httptest] and point a client at it by setting its
 // request adapter's base URL to the server's URL with /v1.0 added, with an
-// authentication provider that sends any bearer token. A [fault.Injector]
+// authentication provider that sends any bearer token, or one that gets its
+// tokens with azidentity from [Server.Authority]. A [fault.Injector]
 // makes chosen calls fail, including after they took effect, so tests can
 // check that code which retries converges.
 //
 // It covers the organization (list, as [WithOrganization] sets it), domains
 // (list, as [WithDomains] sets them), users (create, get by ID or user
-// principal name, and delete) and deleted users (permanently delete). Other
-// calls answer 404. Where it differs from Microsoft Graph:
+// principal name, and delete) and deleted users (permanently delete), and
+// [Server.Authority] issues Graph tokens to the applications
+// [WithApplication] registers. Other calls answer 404. Where it differs from
+// Microsoft Graph:
 //
-//   - The bearer token is not checked; a call without one fails with 401
-//     InvalidAuthenticationToken, which is inferred. Query parameters such as
+//   - The bearer token is not checked unless [WithTokenCheck] is given; a
+//     call without one fails with 401 InvalidAuthenticationToken and the
+//     message Graph answers, "Access token is empty.". Query parameters such as
 //     $select and $filter are not supported and fail with 400. Request
 //     bodies may be gzip-encoded, as the SDK sends them by default.
 //   - A new user needs accountEnabled, displayName, mailNickname,
@@ -70,6 +74,81 @@
 // reading the organization Organization.Read.All, Directory.Read.All,
 // Organization.ReadWrite.All or Directory.ReadWrite.All.
 //
+// [Server.Authority] stands in for the Microsoft Entra authority host,
+// login.microsoftonline.com. It serves the OAuth 2.0 client credentials grant
+// with a client secret, POST /{tenant}/oauth2/v2.0/token, and the tenant's
+// OpenID Connect metadata, GET /{tenant}/v2.0/.well-known/openid-configuration,
+// which MSAL reads first; other calls answer 404. azidentity takes only an
+// https authority, so serve it with [net/http/httptest.NewTLSServer] and give
+// azidentity.NewClientSecretCredential a cloud configuration whose
+// ActiveDirectoryAuthorityHost is the server's URL, the server's client as its
+// transport, and DisableInstanceDiscovery, without which MSAL asks
+// login.microsoftonline.com about the host. Where it differs from Microsoft
+// Entra ID:
+//
+//   - The tenant is the organization [WithOrganization] describes, named by
+//     its ID or a verified domain. The metadata names the issuer and the
+//     token and authorization endpoints under the tenant's ID, as Microsoft
+//     Entra does, and the two ways to send a secret; it lists no signing keys,
+//     and the authorization endpoint is not served. Another tenant fails with
+//     400 AADSTS90002, invalid_tenant from the metadata and invalid_request
+//     from the token endpoint; common, organizations and consumers are not
+//     served (400).
+//   - A token request is checked in the order Microsoft Entra checks it, with
+//     its statuses, codes and messages: a missing grant_type or client_id
+//     fails with 400 invalid_request AADSTS900144, a grant other than
+//     client_credentials with 400 unsupported_grant_type AADSTS70003, a
+//     missing secret with 401 invalid_client AADSTS7000216, a missing scope
+//     with 400 invalid_request AADSTS90014, a scope that is not a resource's
+//     /.default with 400 invalid_scope AADSTS1002012, and scopes for more than
+//     one resource with 400 invalid_scope AADSTS70011 (openid, profile and
+//     offline_access, which MSAL adds, are ignored). Then an unknown tenant
+//     fails, an unknown client with 400 unauthorized_client AADSTS700016
+//     naming the organization's display name as the directory, a wrong secret
+//     with 401 invalid_client AADSTS7000215, and a resource other than
+//     Microsoft Graph (https://graph.microsoft.com or its app ID) with 400
+//     invalid_resource AADSTS500011, even one Microsoft Entra issues tokens
+//     for, such as Azure Resource Manager. The order of those last three is
+//     inferred.
+//   - Errors have the body Microsoft documents: error, error_description,
+//     error_codes, timestamp, trace_id, which the x-ms-request-id header
+//     repeats, correlation_id, the client-request-id the client sent or else a
+//     new one, and error_uri for the codes Microsoft Entra links to its error
+//     lookup. Timestamps are on the server's clock.
+//   - The secret may be sent in the body or with HTTP Basic authentication,
+//     as Microsoft documents. Certificates and federated credentials
+//     (client_assertion), query parameters, and form parameters other than
+//     grant_type, client_id, client_secret, scope and claims fail with 400.
+//     claims, the client capabilities azidentity sends for continuous access
+//     evaluation, changes nothing.
+//   - A token is a JWT with the claims of a v1.0 app-only token for Graph:
+//     aud (https://graph.microsoft.com, or Graph's app ID when the scope named
+//     it so), iss and idp (https://sts.windows.net/{tenant ID}/), iat, nbf,
+//     exp, appid, appidacr (1, for a client secret), idtyp (app), oid and sub
+//     (the application's ObjectID), roles, tid, uti and ver (1.0); that Graph
+//     gets v1.0 tokens is inferred. It lasts 3599 seconds on the server's
+//     clock, the expires_in of Microsoft's example, which expires_in and
+//     ext_expires_in report.
+//   - roles are the Graph application permissions [WithPolicy] grants, so a
+//     client that reads them sees what the server lets it do: each
+//     permission granted by name, in order, then each permission a call here
+//     needs that a wildcard grant covers, which without a policy is all of
+//     them. A token with none has no roles claim, as Microsoft Entra leaves it
+//     out. Every application gets the same roles, and getting a token needs no
+//     permission, so the policy records nothing for it.
+//   - Microsoft signs Graph's tokens with RS256 in a format only Graph can
+//     validate, and tells clients to treat access tokens as opaque. squall
+//     signs them with HS256 and a key each server makes at random, so they
+//     parse as JWTs but only the server that issued them can verify them.
+//
+// [WithTokenCheck] makes Graph calls accept only tokens the server's
+// authority issued, and refuse others with 401 InvalidAuthenticationToken and
+// Graph's messages: "Protocol 'Bearer' failed to validate because The token
+// could not be read." for one that is not a JWT, NoAppIdInToken for one
+// without appid, "Signing key is invalid." for one the authority did not sign,
+// and "Lifetime validation failed, the token is expired." for one past its exp
+// on the server's clock. The message for one before its nbf is inferred.
+//
 // Fault method names are "graph." and the operation, such as
 // "graph.users.create", "graph.users.get", "graph.users.delete" and
 // "graph.domains.list", "graph.deletedItems.delete" and
@@ -77,7 +156,11 @@
 // "/users" or "/users/{id}". Graph has no long-running operations, so
 // [fault.ModeFailOperation] fails a call as [fault.ModeReject] does. A
 // fault's Reason is the error code, except that the fault package's generic
-// reasons become the status's name, such as ServiceUnavailable.
+// reasons become the status's name, such as ServiceUnavailable. A token
+// request's method name is "entra.token" and its resource the client ID; a
+// rejected one fails with the fault's status and, as its error, the fault's
+// Reason, or temporarily_unavailable for 429 and 503, server_error for
+// another 5xx and invalid_request otherwise, with no AADSTS code.
 //
 // A lost response breaks the connection before the response header is
 // complete, whatever the method, so the client gets an error rather than an
@@ -96,6 +179,7 @@ import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -104,6 +188,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/parallelworks/squall/access"
@@ -153,9 +238,14 @@ type Organization struct {
 // Server is a stand-in for Microsoft Graph. Create one with [New]. It is
 // safe for concurrent use.
 type Server struct {
-	faults *fault.Injector
-	policy *access.Policy
-	now    func() time.Time
+	faults      *fault.Injector
+	policy      *access.Policy
+	now         func() time.Time
+	apps        map[string]Application
+	checkTokens bool
+	// key signs the tokens the authority issues.
+	key      []byte
+	requests atomic.Uint64
 
 	mu      sync.Mutex
 	seq     uint64
@@ -212,6 +302,8 @@ func WithOrganization(org Organization) Option {
 func New(opts ...Option) *Server {
 	s := &Server{
 		now:     time.Now,
+		apps:    map[string]Application{},
+		key:     []byte(rand.Text()),
 		users:   map[string]*User{},
 		domains: []Domain{{ID: "squall.onmicrosoft.com", IsDefault: true, IsVerified: true}},
 		org: Organization{
@@ -221,6 +313,7 @@ func New(opts ...Option) *Server {
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.checkApplications()
 	s.created = s.now()
 	return s
 }
@@ -273,9 +366,16 @@ func (s *Server) match(method, path string) (*route, string) {
 
 // ServeHTTP answers a Microsoft Graph REST call.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
 		writeError(w, &apiError{Status: http.StatusUnauthorized, Code: "InvalidAuthenticationToken", Message: "Access token is empty."})
 		return
+	}
+	if s.checkTokens {
+		if msg := s.checkToken(token); msg != "" {
+			writeError(w, &apiError{Status: http.StatusUnauthorized, Code: "InvalidAuthenticationToken", Message: msg})
+			return
+		}
 	}
 	path, ok := strings.CutPrefix(r.URL.Path, version)
 	rt, id := s.match(r.Method, path)
@@ -548,11 +648,14 @@ func render(u *User) map[string]any {
 }
 
 func context(c *call, what string) string {
-	scheme := "http"
-	if c.r.TLS != nil {
-		scheme = "https"
+	return scheme(c.r) + "://" + c.r.Host + version + "/$metadata#" + what
+}
+
+func scheme(r *http.Request) string {
+	if r.TLS != nil {
+		return "https"
 	}
-	return scheme + "://" + c.r.Host + version + "/$metadata#" + what
+	return "http"
 }
 
 // Users returns the users the directory holds, ordered by ID.
