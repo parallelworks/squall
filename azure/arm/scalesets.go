@@ -600,7 +600,7 @@ func (s *Server) listScaleSets(c *call) (*reply, *apiError) {
 	if err := s.readableGroup(c); err != nil {
 		return nil, err
 	}
-	return ok(listBody(s.listed(c, vmssKind), func(res *resource) any { return s.renderScaleSet(res) })), nil
+	return s.pageResources(c, s.listed(c, vmssKind), func(res *resource) any { return s.renderScaleSet(res) })
 }
 
 func (s *Server) deleteScaleSet(c *call) (*reply, *apiError) {
@@ -784,7 +784,7 @@ func (s *Server) listInstances(c *call) (*reply, *apiError) {
 		return nil, err
 	}
 	expand := c.query("$expand") != ""
-	return ok(listBody(res.scale.sorted(), func(inst *instance) any { return s.renderInstance(res, inst, expand) })), nil
+	return pageInOrder(s, c, res.scale.sorted(), func(inst *instance) any { return s.renderInstance(res, inst, expand) })
 }
 
 // readInstance returns the scale set and VM the call names, counting the read. The caller holds s.mu.

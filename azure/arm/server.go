@@ -1160,6 +1160,12 @@ type Server struct {
 	deleted    map[string]*softDeleted
 	capacities []ModelCapacity
 	skus       []ResourceSKU
+	// pageSize is how many items a page of a list holds, or 0 for all of them.
+	pageSize int
+	// permissions are what a list of the caller's effective permissions answers, when set.
+	permissions []Permission
+	// images are the Marketplace images [Server.PutImage] gives, by location, publisher, offer, SKU and version.
+	images map[string]MarketplaceImage
 	// subnetChecks are the messages subnet checks fail with, by the subnet's ID's key.
 	subnetChecks map[string]string
 	// unregistered are the namespaces that start NotRegistered, by their lower-case names.
@@ -1216,6 +1222,7 @@ func New(opts ...Option) *Server {
 		providers:    map[string]*provider{},
 		exports:      map[string]*export{},
 		subnetChecks: map[string]string{},
+		images:       map[string]MarketplaceImage{},
 
 		logWorkspacesDeleted: map[string]*softDeleted{},
 		// Neither range is routable on the internet, so a test cannot reach a real host by mistake.
@@ -1285,6 +1292,7 @@ func (s *Server) registerRoutes() {
 	s.add("DELETE", rg, groupAction+"delete", true, s.deleteGroup)
 	s.add("GET", rg+"/resources", groupAction+"resources/read", false, s.listGroupResources)
 	s.add("GET", sub+"/operationresults/{op}", "Microsoft.Resources/subscriptions/operationresults/read", false, s.operationResult)
+	s.registerMoveRoutes()
 
 	s.add("GET", sub+"/providers/Microsoft.Compute/locations/{loc}/operations/{op}", "Microsoft.Compute/locations/operations/read", false,
 		s.onePathOperation(cacheMonitor, s.operationStatus))
@@ -1303,7 +1311,7 @@ func (s *Server) registerRoutes() {
 		s.add("DELETE", item, k.action("delete"), true, s.deleteNetwork(k))
 		s.add("GET", sub+"/providers/Microsoft.Network/"+k.plural, k.action("read"), false, s.listNetworkInSubscription(k))
 	}
-	for _, k := range []*kind{vnetKind, natKind, lbKind} {
+	for _, k := range []*kind{vnetKind, natKind, lbKind, peKind} {
 		s.add("GET", network+"/"+k.plural, k.action("read"), false, s.listNetwork(k))
 	}
 	subnets := network + "/virtualNetworks/{vnet}/subnets"
@@ -1347,6 +1355,7 @@ func (s *Server) registerRoutes() {
 	s.add("GET", ipConfig+"/publicIPAddresses/{pip}", vmssKind.action("virtualMachines/networkInterfaces/ipConfigurations/publicIPAddresses/read"), false, s.getInstancePublicIP)
 
 	s.add("GET", sub+"/providers/Microsoft.Compute/skus", "Microsoft.Compute/skus/read", false, s.listSKUs)
+	s.registerImageRoutes()
 	s.registerDiskRoutes()
 	s.registerGalleryRoutes()
 	s.registerStorageRoutes()
@@ -1358,9 +1367,11 @@ func (s *Server) registerRoutes() {
 	s.registerInsightsRoutes()
 	s.registerMachineLearningRoutes()
 	s.registerAuthorizationRoutes()
+	s.registerPermissionRoutes()
 	s.registerProviderRoutes()
 	s.registerExportRoutes()
 	s.registerLogAnalyticsRoutes()
+	s.registerTagRoutes()
 }
 
 func (s *Server) add(method, pattern, action string, lro bool, h handler) {

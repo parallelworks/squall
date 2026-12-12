@@ -221,6 +221,9 @@ func (s *Server) putVM(c *call) (*reply, *apiError) {
 		if vm := target.nic.vm; vm != "" && key(vm) != key(id) {
 			return nil, nicInUse(target.name, vm)
 		}
+		if pe := target.nic.pe; pe != "" {
+			return nil, nicInUse(target.name, pe)
+		}
 	}
 	if status == http.StatusCreated {
 		if d := s.settled(refID(b.osDisk, "managedDisk")); d != nil && d.disk != nil && d.disk.vm != "" {
@@ -517,7 +520,7 @@ func (s *Server) listVMs(c *call) (*reply, *apiError) {
 	if err := s.readableGroup(c); err != nil {
 		return nil, err
 	}
-	return ok(listBody(s.listed(c, vmKind), func(res *resource) any { return s.renderVM(res, expand) })), nil
+	return s.pageResources(c, s.listed(c, vmKind), func(res *resource) any { return s.renderVM(res, expand) })
 }
 
 // powerVM deallocates, powers off or starts a VM.

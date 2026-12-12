@@ -456,7 +456,7 @@ func (s *Server) listGallery(l *galleryLevel) handler {
 			prefix := key(l.parent(c)) + "/"
 			items = slices.DeleteFunc(items, func(res *resource) bool { return !strings.HasPrefix(key(res.id), prefix) })
 		}
-		return ok(listBody(items, func(res *resource) any { return renderGallery(res, false) })), nil
+		return s.pageResources(c, items, func(res *resource) any { return renderGallery(res, false) })
 	}
 }
 

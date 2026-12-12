@@ -102,6 +102,8 @@ type group struct {
 	managedBy               string
 	state                   string
 	pending                 *operation
+	// moving is the move in progress into or out of the group, if any.
+	moving *operation
 }
 
 func groupKey(c *call) string { return key(c.val("sub") + "/" + c.val("rg")) }
@@ -123,7 +125,7 @@ func (s *Server) writableGroup(c *call) *apiError {
 	if g.state == stateDeleting {
 		return groupBeingDeleted(g.name)
 	}
-	return nil
+	return s.moveLock(g)
 }
 
 // readableGroup checks that the call's group exists. The caller holds s.mu.
@@ -452,8 +454,8 @@ func (s *Server) remove(res *resource) {
 	}
 }
 
-// listed returns the resources of kind k in the call's group, ordered by name,
-// counting the read toward changes in progress. The caller holds s.mu.
+// listed returns the resources of kind k in the call's group, ordered by name
+// and then ID, counting the read toward changes in progress. The caller holds s.mu.
 func (s *Server) listed(c *call, k *kind) []*resource {
 	gk := groupKey(c)
 	observe := s.observer()
@@ -468,7 +470,9 @@ func (s *Server) listed(c *call, k *kind) []*resource {
 			out = append(out, res)
 		}
 	}
-	slices.SortFunc(out, func(a, b *resource) int { return cmp.Compare(key(a.name), key(b.name)) })
+	slices.SortFunc(out, func(a, b *resource) int {
+		return cmp.Or(cmp.Compare(key(a.name), key(b.name)), cmp.Compare(key(a.id), key(b.id)))
+	})
 	return out
 }
 

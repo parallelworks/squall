@@ -99,6 +99,16 @@ func (p *Policy) Grants(perm string) bool {
 	return p == nil || p.granted(perm)
 }
 
+// Permissions returns the permissions the policy grants, wildcards included,
+// in the order they were granted, as a cloud lists a caller's effective
+// permissions. A nil *Policy returns nil.
+func (p *Policy) Permissions() []string {
+	if p == nil {
+		return nil
+	}
+	return slices.Clone(p.grants)
+}
+
 // Used returns, sorted, every permission an allowed call needed.
 func (p *Policy) Used() []string {
 	if p == nil {
