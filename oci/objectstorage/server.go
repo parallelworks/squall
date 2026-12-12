@@ -25,9 +25,11 @@
 //   - [WithIdentity] makes the server accept only requests signed with an
 //     API key an [identity.Server] holds, as OCI does, answer others with
 //     401 NotAuthenticated, and refuse a compartment the identity server does
-//     not hold with 404 NotAuthorizedOrNotFound. Without it, signatures are
-//     not checked and any compartment exists. As OCI signs uploads, a
-//     PutObject signature leaves out the body.
+//     not hold with 404 NotAuthorizedOrNotFound. The signed Date header is
+//     not checked against the server's clock, where OCI refuses one more
+//     than five minutes off. Without it, signatures are not checked and any
+//     compartment exists. As OCI signs uploads, a PutObject signature leaves
+//     out the body.
 //   - The tenancy has one namespace, [WithNamespace], squall by default; a
 //     path that names another answers 404 NamespaceNotFound. GetNamespace
 //     answers it whatever compartment it names, if the compartment exists.
@@ -45,7 +47,9 @@
 //     that does not match the body answers 400 UnmatchedContentMD5. Object
 //     metadata is the opc-meta-* headers and Content-Type; other content
 //     headers are not kept. Server-side encryption with customer keys and
-//     storage tiers other than Standard answer 400.
+//     storage tiers other than Standard answer 400. An object name with a
+//     '.' or '..' segment or an empty segment, such as a/../b or a//b,
+//     answers 400 InvalidParameter, where OCI takes it as it is.
 //   - Pre-authenticated requests are kept but not served: their access URIs
 //     do not answer. Their expiry must be in the future, an object access
 //     type needs an object name, and bucketListingAction ListObjects needs an
@@ -96,7 +100,9 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -190,7 +196,24 @@ func New(opts ...Option) *Server {
 }
 
 // ServeHTTP answers an Object Storage REST call.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.svc.ServeHTTP(w, r) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !clean(r.URL.Path) {
+		oci.WriteError(w, oci.InvalidParameter("squall: object names with '.' or '..' segments or empty segments are not supported."))
+		return
+	}
+	s.svc.ServeHTTP(w, r)
+}
+
+// clean reports whether p has no '.', '..' or empty segments but for a
+// trailing slash. http.ServeMux would redirect a path that has them to
+// another, so an object named '..' would answer as its bucket.
+func clean(p string) bool {
+	np := path.Clean(p)
+	if strings.HasSuffix(p, "/") && np != "/" {
+		np += "/"
+	}
+	return np == p
+}
 
 // Namespace returns the tenancy's namespace.
 func (s *Server) Namespace() string { return s.namespace }
@@ -311,8 +334,8 @@ func (s *Server) Objects(bucket string) []Object {
 	}
 	out := make([]Object, 0, len(b.objects))
 	for _, name := range b.names {
-		o := b.objects[name].clone()
-		o.Data = nil
+		o := *b.objects[name]
+		o.Data, o.Metadata = nil, oci.CloneFreeform(o.Metadata)
 		out = append(out, o)
 	}
 	return out

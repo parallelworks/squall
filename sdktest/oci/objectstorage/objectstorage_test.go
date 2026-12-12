@@ -59,17 +59,17 @@ func putObject(t *testing.T, c objectstorage.ObjectStorageClient, ns, bucket, na
 	}
 }
 
-func TestABucketIsEmptiedAndDeletedAsAProvisionerDoes(t *testing.T) {
+func TestABucketIsEmptiedAcrossPagesThenDeleted(t *testing.T) {
 	_, c, ns := setup(t, ocienv.Options{})
 	ctx := t.Context()
 	bucket := "results"
-	tags := map[string]string{"session-id": "s-1", "deployment-id": "d-1"}
+	tags := map[string]string{"team": "s-1", "cost-center": "d-1"}
 	if err := createBucket(t, c, ns, bucket, tags); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	serviceError(t, createBucket(t, c, ns, bucket, tags), http.StatusConflict, "BucketAlreadyExists")
 	got, err := c.GetBucket(ctx, objectstorage.GetBucketRequest{NamespaceName: &ns, BucketName: &bucket})
-	if err != nil || got.FreeformTags["session-id"] != "s-1" || got.ETag == nil || *got.CreatedBy != ocienv.User || got.PublicAccessType != objectstorage.BucketPublicAccessTypeNopublicaccess {
+	if err != nil || got.FreeformTags["team"] != "s-1" || got.ETag == nil || *got.CreatedBy != ocienv.User || got.PublicAccessType != objectstorage.BucketPublicAccessTypeNopublicaccess {
 		t.Fatalf("get = %+v, %v", got.Bucket, err)
 	}
 	for i := range 5 {
@@ -138,7 +138,7 @@ func TestABucketIsEmptiedAndDeletedAsAProvisionerDoes(t *testing.T) {
 func TestListBucketsWithTagsAcrossPages(t *testing.T) {
 	_, c, ns := setup(t, ocienv.Options{})
 	for i := range 5 {
-		if err := createBucket(t, c, ns, fmt.Sprint("bucket-", i), map[string]string{"session-id": fmt.Sprint("s-", i%2)}); err != nil {
+		if err := createBucket(t, c, ns, fmt.Sprint("bucket-", i), map[string]string{"team": fmt.Sprint("s-", i%2)}); err != nil {
 			t.Fatalf("create: %v", err)
 		}
 	}
@@ -153,7 +153,7 @@ func TestListBucketsWithTagsAcrossPages(t *testing.T) {
 			t.Fatalf("list: %v", err)
 		}
 		for _, b := range resp.Items {
-			if b.FreeformTags["session-id"] == "s-0" {
+			if b.FreeformTags["team"] == "s-0" {
 				owned = append(owned, *b.Name)
 			}
 		}
@@ -173,7 +173,7 @@ func TestListBucketsWithTagsAcrossPages(t *testing.T) {
 
 func TestBucketTagsUpdateWithIfMatch(t *testing.T) {
 	_, c, ns := setup(t, ocienv.Options{Identity: []ociidentity.Option{
-		ociidentity.WithTagNamespace(ociidentity.TagNamespace{Name: "billing", Tags: []string{"deployment-id"}}),
+		ociidentity.WithTagNamespace(ociidentity.TagNamespace{Name: "billing", Tags: []string{"cost-center"}}),
 	}})
 	ctx := t.Context()
 	bucket := "imported"
@@ -193,10 +193,10 @@ func TestBucketTagsUpdateWithIfMatch(t *testing.T) {
 	}
 	updated, err := c.UpdateBucket(ctx, objectstorage.UpdateBucketRequest{
 		NamespaceName: &ns, BucketName: &bucket, IfMatch: got.ETag,
-		FreeformTags: map[string]string{"owner": "them", "session-id": "s-1"},
-		DefinedTags:  map[string]map[string]any{"billing": {"deployment-id": "d-1"}},
+		FreeformTags: map[string]string{"owner": "them", "team": "s-1"},
+		DefinedTags:  map[string]map[string]any{"billing": {"cost-center": "d-1"}},
 	})
-	if err != nil || updated.FreeformTags["session-id"] != "s-1" || updated.DefinedTags["billing"]["deployment-id"] != "d-1" || *updated.ETag == *got.ETag {
+	if err != nil || updated.FreeformTags["team"] != "s-1" || updated.DefinedTags["billing"]["cost-center"] != "d-1" || *updated.ETag == *got.ETag {
 		t.Fatalf("update = %+v, %v", updated.Bucket, err)
 	}
 	_, err = c.UpdateBucket(ctx, objectstorage.UpdateBucketRequest{
@@ -225,8 +225,13 @@ func TestObjectsRoundTrip(t *testing.T) {
 	}
 	defer got.Content.Close()
 	body, err := io.ReadAll(got.Content)
-	if err != nil || string(body) != "hello" || *got.ContentType != "text/plain" || got.OpcMeta["owner"] != "alice" {
+	if err != nil || string(body) != "hello" || *got.ContentType != "text/plain" || got.OpcMeta["owner"] != "alice" ||
+		got.ContentMd5 == nil || *got.ContentMd5 != "XUFAKrxLKna5cZ2REBfFkg==" || got.StorageTier != objectstorage.GetObjectStorageTierStandard {
 		t.Errorf("get = %q %+v, %v", body, got, err)
+	}
+	head, err := c.HeadObject(ctx, objectstorage.HeadObjectRequest{NamespaceName: &ns, BucketName: &bucket, ObjectName: new("dir/hello.txt")})
+	if err != nil || head.ContentMd5 == nil || *head.ContentMd5 != "XUFAKrxLKna5cZ2REBfFkg==" || *head.ContentLength != 5 || *head.ETag != *put.ETag {
+		t.Errorf("head = %+v, %v", head, err)
 	}
 	list, err := c.ListObjects(ctx, objectstorage.ListObjectsRequest{NamespaceName: &ns, BucketName: &bucket, Delimiter: new("/"), Fields: new("name,size")})
 	if err != nil || len(list.Objects) != 0 || !slices.Equal(list.Prefixes, []string{"dir/"}) {
@@ -240,10 +245,10 @@ func TestARetriedCreateFindsTheNameTaken(t *testing.T) {
 	retry := common.NewRetryPolicy(3, func(r common.OCIOperationResponse) bool { return r.Error != nil && !isConflict(r.Error) },
 		func(common.OCIOperationResponse) time.Duration { return time.Millisecond })
 	c.SetCustomClientConfiguration(common.CustomClientConfiguration{RetryPolicy: &retry})
-	err := createBucket(t, c, ns, "results", map[string]string{"session-id": "s-1"})
+	err := createBucket(t, c, ns, "results", map[string]string{"team": "s-1"})
 	serviceError(t, err, http.StatusConflict, "BucketAlreadyExists")
 	got, err := c.GetBucket(t.Context(), objectstorage.GetBucketRequest{NamespaceName: &ns, BucketName: new("results")})
-	if err != nil || got.FreeformTags["session-id"] != "s-1" || len(e.ObjectStorage.Buckets()) != 1 {
+	if err != nil || got.FreeformTags["team"] != "s-1" || len(e.ObjectStorage.Buckets()) != 1 {
 		t.Errorf("the bucket the lost create made = %+v, %v", got.Bucket, err)
 	}
 }

@@ -21,7 +21,7 @@ func Example() {
 	srv := httptest.NewServer(s)
 	defer srv.Close()
 
-	create := `{"name":"results","compartmentId":"ocid1.compartment.oc1..example","freeformTags":{"session-id":"s-1"}}`
+	create := `{"name":"results","compartmentId":"ocid1.compartment.oc1..example","freeformTags":{"team":"s-1"}}`
 	for range 2 {
 		resp, err := http.Post(srv.URL+"/n/squall/b", "application/json", strings.NewReader(create))
 		var body []byte
@@ -35,7 +35,7 @@ func Example() {
 		}
 		fmt.Println(resp.StatusCode, strings.Contains(string(body), "BucketAlreadyExists"))
 	}
-	fmt.Println(s.Buckets()[0].Name, s.Buckets()[0].FreeformTags["session-id"])
+	fmt.Println(s.Buckets()[0].Name, s.Buckets()[0].FreeformTags["team"])
 	// Output:
 	// create failed: true
 	// 409 true

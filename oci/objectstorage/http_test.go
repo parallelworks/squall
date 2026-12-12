@@ -65,7 +65,7 @@ func must(tb testing.TB, r response, want int) response {
 
 func bucket(tb testing.TB, s *objectstorage.Server, name string) {
 	tb.Helper()
-	must(tb, send(tb, s, http.MethodPost, "/n/squall/b", jsonBody(obj{"name": name, "compartmentId": compartment, "freeformTags": obj{"session-id": "s-1"}})), http.StatusOK)
+	must(tb, send(tb, s, http.MethodPost, "/n/squall/b", jsonBody(obj{"name": name, "compartmentId": compartment, "freeformTags": obj{"team": "s-1"}})), http.StatusOK)
 }
 
 func put(tb testing.TB, s *objectstorage.Server, b, name, data string) {
@@ -143,9 +143,12 @@ func TestListObjectsWithPrefixesAndPages(t *testing.T) {
 func TestObjectsKeepTheirContentAndMetadata(t *testing.T) {
 	s := objectstorage.New()
 	bucket(t, s, "data")
-	must(t, send(t, s, http.MethodPut, "/n/squall/b/data/o/k", []byte("hello"), "Content-Type", "text/plain", "opc-meta-owner", "alice"), http.StatusOK)
+	put := must(t, send(t, s, http.MethodPut, "/n/squall/b/data/o/k", []byte("hello"), "Content-Type", "text/plain", "opc-meta-owner", "alice"), http.StatusOK)
+	if put.header.Get("opc-content-md5") != "XUFAKrxLKna5cZ2REBfFkg==" {
+		t.Fatalf("put = %v", put.header)
+	}
 	got := must(t, send(t, s, http.MethodGet, "/n/squall/b/data/o/k", nil), http.StatusOK)
-	if got.body != "hello" || got.header.Get("Content-Type") != "text/plain" || got.header.Get("opc-meta-owner") != "alice" || got.header.Get("opc-content-md5") != "XUFAKrxLKna5cZ2REBfFkg==" {
+	if got.body != "hello" || got.header.Get("Content-Type") != "text/plain" || got.header.Get("opc-meta-owner") != "alice" || got.header.Get("Content-MD5") != "XUFAKrxLKna5cZ2REBfFkg==" {
 		t.Fatalf("get = %v %v", got.body, got.header)
 	}
 	etag := got.header.Get("etag")
@@ -159,11 +162,47 @@ func TestObjectsKeepTheirContentAndMetadata(t *testing.T) {
 	if r := send(t, s, http.MethodDelete, "/n/squall/b/data/o/k", nil, "If-Match", etag); r.code != http.StatusPreconditionFailed || r.errCode() != "IfMatchFailed" {
 		t.Errorf("delete with a stale etag = %d %v", r.code, r.body)
 	}
-	if r := send(t, s, http.MethodHead, "/n/squall/b/data/o/k", nil); r.code != http.StatusOK || r.header.Get("Content-Length") != "1" {
+	if r := send(t, s, http.MethodHead, "/n/squall/b/data/o/k", nil); r.code != http.StatusOK || r.header.Get("Content-Length") != "1" || r.header.Get("Content-MD5") != "ndTkYSaMgDT1yFZOFVxnpg==" {
 		t.Errorf("head = %d %v", r.code, r.header)
 	}
 	if r := send(t, s, http.MethodGet, "/n/squall/b/data/o/nope", nil); r.code != http.StatusNotFound || r.errCode() != "ObjectNotFound" {
 		t.Errorf("get a missing object = %d %v", r.code, r.body)
+	}
+}
+
+func TestDotSegmentsAreRefusedNotRedirected(t *testing.T) {
+	s := objectstorage.New()
+	bucket(t, s, "data")
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	for _, tc := range []struct{ method, object string }{
+		{http.MethodDelete, ".."},
+		{http.MethodGet, ".."},
+		{http.MethodDelete, "."},
+		{http.MethodPut, "a/../b"},
+		{http.MethodPut, "a//b"},
+	} {
+		r, err := http.NewRequestWithContext(t.Context(), tc.method, srv.URL+"/n/squall/b/data/o/"+tc.object, strings.NewReader("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || body["code"] != "InvalidParameter" {
+			t.Errorf("%s %s = %d %v, want 400 InvalidParameter", tc.method, tc.object, resp.StatusCode, body)
+		}
+	}
+	if b := s.Buckets(); len(b) != 1 || len(s.Objects("data")) != 0 {
+		t.Errorf("buckets = %v, objects = %v", b, s.Objects("data"))
+	}
+	put(t, s, "data", "dir/", "")
+	if o := s.Objects("data"); len(o) != 1 || o[0].Name != "dir/" {
+		t.Errorf("a name ending in / = %v", o)
 	}
 }
 
@@ -204,7 +243,7 @@ func TestListBucketsShowsTagsOnlyWhenAsked(t *testing.T) {
 	}
 	r = must(t, send(t, s, http.MethodGet, "/n/squall/b?fields=tags&compartmentId="+compartment+"&page="+r.header.Get("opc-next-page"), nil), http.StatusOK)
 	items = r.body.([]any)
-	if len(items) != 1 || items[0].(obj)["name"] != "b2" || items[0].(obj)["freeformTags"].(obj)["session-id"] != "s-1" {
+	if len(items) != 1 || items[0].(obj)["name"] != "b2" || items[0].(obj)["freeformTags"].(obj)["team"] != "s-1" {
 		t.Errorf("second page = %v", items)
 	}
 }

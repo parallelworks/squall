@@ -89,7 +89,7 @@ func (s *Server) putObject(c *oci.Call) (oci.Reply, *oci.Error) {
 	}
 	now := s.stamp()
 	o := &Object{
-		Name: name, Data: slices.Clone(c.Body), Size: int64(len(c.Body)), MD5: digest, ETag: s.etag(),
+		Name: name, Data: c.Body, Size: int64(len(c.Body)), MD5: digest, ETag: s.etag(),
 		ContentType: c.R.Header.Get("Content-Type"), Metadata: meta, TimeCreated: now, TimeModified: now,
 	}
 	if o.ContentType == "" {
@@ -131,10 +131,12 @@ func (s *Server) objectFor(c *oci.Call) (*Object, *oci.Error) {
 	return o, nil
 }
 
+// objectHeaders are the headers a get or head of o answers with. OCI sends
+// the MD5 digest as Content-MD5 here, and as opc-content-md5 on a put.
 func objectHeaders(o *Object) map[string]string {
 	h := map[string]string{
-		"opc-content-md5": o.MD5, "last-modified": o.TimeModified.Format(http.TimeFormat),
-		"Content-Length": strconv.FormatInt(o.Size, 10), "Content-Type": o.ContentType, "archival-state": "Available",
+		"Content-MD5": o.MD5, "last-modified": o.TimeModified.Format(http.TimeFormat),
+		"Content-Length": strconv.FormatInt(o.Size, 10), "Content-Type": o.ContentType, "storage-tier": "Standard",
 	}
 	for k, v := range o.Metadata {
 		h["opc-meta-"+k] = v
@@ -152,7 +154,7 @@ func (s *Server) getObject(c *oci.Call) (oci.Reply, *oci.Error) {
 	if m := c.R.Header.Get("If-None-Match"); m != "" && (m == "*" || m == o.ETag) {
 		return oci.Reply{Status: http.StatusNotModified, ETag: o.ETag}, nil
 	}
-	return oci.Reply{Status: http.StatusOK, Raw: slices.Clone(o.Data), ContentType: o.ContentType, ETag: o.ETag, Header: objectHeaders(o)}, nil
+	return oci.Reply{Status: http.StatusOK, Raw: o.Data, ContentType: o.ContentType, ETag: o.ETag, Header: objectHeaders(o)}, nil
 }
 
 func (s *Server) headObject(c *oci.Call) (oci.Reply, *oci.Error) {
@@ -286,8 +288,6 @@ func summarize(o *Object, fields []string) objectSummary {
 			sum.TimeModified = new(o.TimeModified)
 		case "storageTier":
 			sum.StorageTier = "Standard"
-		case "archivalState":
-			sum.ArchivalState = "Available"
 		}
 	}
 	return sum
