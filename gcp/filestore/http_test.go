@@ -810,6 +810,51 @@ func TestIntegersReadAsProtojsonReadsThem(t *testing.T) {
 	}
 }
 
+func TestFaultsCanChooseTheirRPCCode(t *testing.T) {
+	for _, tc := range []struct {
+		method   string
+		f        fault.Fault
+		wantCode float64
+	}{
+		{"create", fault.FailOperation(http.StatusConflict), 6},
+		{"create", fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted), 10},
+		{"create", fault.FailOperation(http.StatusInternalServerError), 13},
+		{"create", fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeUnknown), 2},
+		{"create", fault.Fault{Mode: fault.ModeFailOperation}.WithRPCCode(fault.CodeOK), 14},
+		{"create", fault.FailOperation(http.StatusInternalServerError).WithRPCCode(17), 2},
+		{"delete", fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted), 10},
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "file.projects.locations.instances." + tc.method, Fault: tc.f})
+		s := filestore.New(filestore.WithFaults(faults))
+		_, op := create(t, s, "a", basic(""))
+		if tc.method == "delete" {
+			_, op = do(t, s, http.MethodDelete, instances+"/a", "")
+		}
+		if e := errorOf(op); op["done"] != true || e["code"] != tc.wantCode {
+			t.Errorf("%s %v: operation = %v, want error code %v", tc.method, tc.f, op, tc.wantCode)
+		}
+	}
+	for _, tc := range []struct {
+		f          fault.Fault
+		wantStatus int
+		wantName   string
+	}{
+		{fault.Reject(http.StatusConflict, "aborted"), http.StatusConflict, "ALREADY_EXISTS"},
+		{fault.Reject(http.StatusConflict, "aborted").WithRPCCode(fault.CodeAborted), http.StatusConflict, "ABORTED"},
+		{fault.Reject(http.StatusInternalServerError, "backendError").WithRPCCode(fault.CodeUnknown), http.StatusInternalServerError, "UNKNOWN"},
+		{fault.FailAfter(http.StatusInternalServerError).WithRPCCode(fault.CodeDataLoss), http.StatusInternalServerError, "DATA_LOSS"},
+		{fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeAborted), http.StatusConflict, "ABORTED"},
+		{fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeOK), http.StatusServiceUnavailable, "UNAVAILABLE"},
+		{fault.Reject(http.StatusInternalServerError, "backendError").WithRPCCode(17), http.StatusInternalServerError, "UNKNOWN"},
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "file.projects.locations.instances.create", Fault: tc.f})
+		code, out := create(t, filestore.New(filestore.WithFaults(faults)), "a", basic(""))
+		if e := errorOf(out); code != tc.wantStatus || e["status"] != tc.wantName || e["code"] != float64(tc.wantStatus) {
+			t.Errorf("%v: create = %d %v, want %d %s", tc.f, code, out, tc.wantStatus, tc.wantName)
+		}
+	}
+}
+
 func TestFaultReasonsAreUpperSnakeCase(t *testing.T) {
 	faults := fault.New().Add(fault.Rule{Method: "file.projects.locations.instances.create", Fault: fault.RateLimited()})
 	_, out := create(t, filestore.New(filestore.WithFaults(faults)), "a", basic(""))

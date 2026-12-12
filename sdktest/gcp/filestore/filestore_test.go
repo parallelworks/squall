@@ -265,6 +265,31 @@ func TestLostDeleteStillDeletes(t *testing.T) {
 	}
 }
 
+func TestFailedCreateEndsWithTheChosenCode(t *testing.T) {
+	for _, tc := range []struct {
+		f    fault.Fault
+		want codes.Code
+	}{
+		{fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted), codes.Aborted},
+		{fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeUnknown), codes.Unknown},
+		{fault.FailOperation(http.StatusConflict), codes.AlreadyExists},
+		{fault.FailOperation(http.StatusInternalServerError), codes.Internal},
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "file.projects.locations.instances.create", Fault: tc.f})
+		_, c := setup(t, filestore.WithFaults(faults))
+		op, err := c.CreateInstance(t.Context(), createRequest("retried", "a"))
+		if err != nil {
+			t.Fatalf("%v: create = %v, want an operation", tc.f, err)
+		}
+		if _, err := op.Wait(t.Context()); code(err) != tc.want {
+			t.Errorf("%v: wait = %v, want %v", tc.f, err, tc.want)
+		}
+		if got, err := c.GetOperation(t.Context(), &longrunningpb.GetOperationRequest{Name: op.Name()}); err != nil || got.GetError().GetCode() != int32(tc.want) {
+			t.Errorf("%v: operation = %v, %v; want error.code %d", tc.f, got, err, tc.want)
+		}
+	}
+}
+
 func TestFailedOperations(t *testing.T) {
 	faults := fault.New().Add(
 		fault.Rule{Method: "file.projects.locations.instances.create", Resource: parent + "/instances/fails", Fault: fault.FailOperation(http.StatusInternalServerError)},

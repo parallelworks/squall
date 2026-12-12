@@ -108,7 +108,9 @@
 // "file.projects.locations.instances.create". A call's resource is its path
 // below /v1/, such as "projects/p/locations/us-central1-a/instances/nfs"; a
 // create names the instance it creates, and a list the collection.
-// [fault.FailOperation] ends a create or delete's operation in an error.
+// [fault.FailOperation] ends a create or delete's operation in an error, with
+// the google.rpc.Code [fault.Fault.WithRPCCode] chooses or the one its status
+// maps to.
 //
 // [WithPolicy] grants the caller a set of IAM permissions and refuses a call
 // that needs one it lacks with 403 PERMISSION_DENIED, before any fault, as
@@ -146,6 +148,7 @@ import (
 	"github.com/parallelworks/squall/gcp/servicenetworking"
 	"github.com/parallelworks/squall/gcp/serviceusage"
 	"github.com/parallelworks/squall/internal/reason"
+	"github.com/parallelworks/squall/internal/rpccode"
 	"github.com/parallelworks/squall/internal/stub"
 )
 
@@ -600,7 +603,7 @@ type apiError struct {
 	Domain   string
 	Metadata map[string]string
 	// code, when set, is the google.rpc.Code the error carries in place of the one its status maps to.
-	code int
+	code fault.RPCCode
 }
 
 func (e *apiError) Error() string { return fmt.Sprintf("%d %s", e.Status, e.Message) }
@@ -611,7 +614,7 @@ func invalid(format string, args ...any) *apiError {
 
 // failedPrecondition is the error a create's operation ends in when its network rules it out.
 func failedPrecondition(format string, args ...any) *apiError {
-	return &apiError{Status: http.StatusBadRequest, Message: fmt.Sprintf(format, args...), code: codeFailedPrecondition}
+	return &apiError{Status: http.StatusBadRequest, Message: fmt.Sprintf(format, args...), code: fault.CodeFailedPrecondition}
 }
 
 func notFound(resource string) *apiError {
@@ -645,38 +648,8 @@ func faultError(f fault.Fault) *apiError {
 		Message: f.ErrorMessage(),
 		Reason:  reason.UpperSnake(f.Reason),
 		Domain:  service,
+		code:    f.RPCCode,
 	}
-}
-
-const codeFailedPrecondition = 9
-
-// rpcCodes follow Google's HTTP mapping of google.rpc.Code.
-var rpcCodes = map[int]struct {
-	code int
-	name string
-}{
-	http.StatusBadRequest:          {3, "INVALID_ARGUMENT"},
-	http.StatusUnauthorized:        {16, "UNAUTHENTICATED"},
-	http.StatusForbidden:           {7, "PERMISSION_DENIED"},
-	http.StatusNotFound:            {5, "NOT_FOUND"},
-	http.StatusConflict:            {6, "ALREADY_EXISTS"},
-	http.StatusPreconditionFailed:  {9, "FAILED_PRECONDITION"},
-	http.StatusTooManyRequests:     {8, "RESOURCE_EXHAUSTED"},
-	499:                            {1, "CANCELLED"},
-	http.StatusInternalServerError: {13, "INTERNAL"},
-	http.StatusNotImplemented:      {12, "UNIMPLEMENTED"},
-	http.StatusServiceUnavailable:  {14, "UNAVAILABLE"},
-	http.StatusGatewayTimeout:      {4, "DEADLINE_EXCEEDED"},
-}
-
-func rpcCode(status int) (int, string) {
-	if c, ok := rpcCodes[status]; ok {
-		return c.code, c.name
-	}
-	if status >= 500 {
-		return 13, "INTERNAL"
-	}
-	return 2, "UNKNOWN"
 }
 
 // rpcStatus holds the HTTP status in an error response but the rpc code in an operation.
@@ -702,15 +675,13 @@ func (e *apiError) details() []*errorInfo {
 }
 
 func (e *apiError) operationStatus() *rpcStatus {
-	code, _ := rpcCode(e.Status)
-	return &rpcStatus{Code: cmp.Or(e.code, code), Message: e.Message, Details: e.details()}
+	return &rpcStatus{Code: int(rpccode.Of(e.Status, e.code)), Message: e.Message, Details: e.details()}
 }
 
 func writeError(w http.ResponseWriter, e *apiError) {
-	_, name := rpcCode(e.Status)
 	writeJSON(w, e.Status, struct {
 		Error rpcStatus `json:"error"`
-	}{rpcStatus{Code: e.Status, Message: e.Message, Status: name, Details: e.details()}})
+	}{rpcStatus{Code: e.Status, Message: e.Message, Status: rpccode.Of(e.Status, e.code).String(), Details: e.details()}})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
