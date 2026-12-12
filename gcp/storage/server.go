@@ -284,10 +284,11 @@ const (
 
 // Server is a stand-in for the Cloud Storage JSON API. Create one with [New]. It is safe for concurrent use.
 type Server struct {
-	mux    *http.ServeMux
-	faults *fault.Injector
-	policy *access.Policy
-	now    func() time.Time
+	mux             *http.ServeMux
+	faults          *fault.Injector
+	policy          *access.Policy
+	now             func() time.Time
+	serviceAccounts func(email string) bool
 
 	mu             sync.Mutex
 	buckets        map[string]*bucket

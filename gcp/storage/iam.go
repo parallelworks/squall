@@ -105,6 +105,37 @@ func (s *Server) getBucketPolicy(r *http.Request) (any, *apiError) {
 	return b.policy(), nil
 }
 
+// WithServiceAccountLookup makes setIamPolicy refuse a serviceAccount:
+// member whose email exists does not report, with 400 invalid "Service
+// account {email} does not exist.", as Cloud Storage refuses one IAM does not
+// know yet. Without it every service account exists. exists is called without
+// the server's lock held.
+func WithServiceAccountLookup(exists func(email string) bool) Option {
+	return func(s *Server) { s.serviceAccounts = exists }
+}
+
+// unknownServiceAccount returns the first serviceAccount: member of bindings
+// that s.serviceAccounts does not know, asking once for each, or "".
+func (s *Server) unknownServiceAccount(bindings []Binding) string {
+	if s.serviceAccounts == nil {
+		return ""
+	}
+	var asked []string
+	for _, b := range bindings {
+		for _, m := range b.Members {
+			email, ok := strings.CutPrefix(m, "serviceAccount:")
+			if !ok || slices.Contains(asked, email) {
+				continue
+			}
+			if !s.serviceAccounts(email) {
+				return email
+			}
+			asked = append(asked, email)
+		}
+	}
+	return ""
+}
+
 func (s *Server) setBucketPolicy(r *http.Request) (any, *apiError) {
 	body, err := readBody(r, maxBody)
 	if err != nil {
@@ -114,20 +145,24 @@ func (s *Server) setBucketPolicy(r *http.Request) (any, *apiError) {
 	if err := unmarshalStrict(body, &in); err != nil {
 		return nil, err
 	}
+	if err := checkPolicy(in); err != nil {
+		return nil, err
+	}
+	unknown := s.unknownServiceAccount(in.Bindings)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b, err := s.lookup(r.PathValue("bucket"), "storage.buckets.setIamPolicy")
 	if err != nil {
 		return nil, err
 	}
+	if unknown != "" {
+		return nil, invalid("Service account %s does not exist.", unknown)
+	}
 	return setPolicy(b, in)
 }
 
-// setPolicy replaces b's bindings with p's, as setIamPolicy does. The caller holds s.mu.
+// setPolicy replaces b's bindings with p's, which checkPolicy accepted, as setIamPolicy does. The caller holds s.mu.
 func setPolicy(b *bucket, p IamPolicy) (IamPolicy, *apiError) {
-	if err := checkPolicy(p); err != nil {
-		return IamPolicy{}, err
-	}
 	if p.Etag != "" && p.Etag != policyEtag(b.policyGen) {
 		return IamPolicy{}, conditionNotMet()
 	}
@@ -275,9 +310,12 @@ func (s *Server) BucketPolicy(name string) (IamPolicy, bool) {
 }
 
 // PutBucketPolicy replaces the named bucket's IAM policy with p's bindings,
-// checked as setIamPolicy checks them, p's Etag and Version included, and
-// returns the policy set.
+// checked as setIamPolicy checks them, p's Etag and Version included, but
+// without looking service accounts up, and returns the policy set.
 func (s *Server) PutBucketPolicy(name string, p IamPolicy) (IamPolicy, error) {
+	if err := checkPolicy(p); err != nil {
+		return IamPolicy{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b, ok := s.buckets[name]

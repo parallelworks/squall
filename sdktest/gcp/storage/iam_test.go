@@ -3,6 +3,7 @@ package storage_test
 import (
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"cloud.google.com/go/iam"
@@ -127,6 +128,45 @@ func TestSetPolicyFaults(t *testing.T) {
 	}
 	if !got.HasRole("user:lost@example.com", "roles/storage.objectViewer") {
 		t.Error("the set whose response was lost did not take effect")
+	}
+}
+
+// A service account just made is not yet known to IAM everywhere, so a
+// bucket policy naming it is refused until it propagates; callers retry.
+func TestNewServiceAccountPropagates(t *testing.T) {
+	var lookups atomic.Int32
+	s := storage.New(storage.WithServiceAccountLookup(func(email string) bool {
+		return email != "fresh@my-project.iam.gserviceaccount.com" || lookups.Add(1) > 2
+	}))
+	c := newClient(t, s)
+	if err := c.Bucket("acl-bucket").Create(t.Context(), project, nil); err != nil {
+		t.Fatal(err)
+	}
+	h := c.Bucket("acl-bucket").IAM()
+	var errs []error
+	for range 5 {
+		p, err := h.Policy(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Add("serviceAccount:fresh@my-project.iam.gserviceaccount.com", "roles/storage.objectViewer")
+		if err = h.SetPolicy(t.Context(), p); err == nil {
+			break
+		}
+		errs = append(errs, err)
+	}
+	if len(errs) != 2 {
+		t.Fatalf("%d sets failed before the account propagated, want 2: %v", len(errs), errs)
+	}
+	for _, err := range errs {
+		wantErr(t, "a set naming the new account", err, http.StatusBadRequest, "invalid", "Service account fresh@my-project.iam.gserviceaccount.com does not exist.")
+	}
+	got, err := h.Policy(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.HasRole("serviceAccount:fresh@my-project.iam.gserviceaccount.com", "roles/storage.objectViewer") {
+		t.Errorf("policy = %v", got.InternalProto)
 	}
 }
 
