@@ -26,7 +26,26 @@
 //     UPDATING. A change to an instance with another in progress finishes
 //     that one first. The v1 API has no
 //     FAILED state: a create that fails ends its operation in an error and
-//     leaves no instance, which [fault.FailOperation] does.
+//     leaves no instance, which [fault.FailOperation] does, with the
+//     google.rpc.Code [fault.Fault.WithRPCCode] chooses.
+//   - [WithVisibleAfter] keeps a new instance out of sight before that, as
+//     Managed Lustre can until its control plane registers the instance: for
+//     n gets of it or reads of its operation, or until [Server.Settle], a get
+//     answers 404 NOT_FOUND, a list leaves it out, and a patch or delete
+//     answers 404, while its operation is not done. Lists, patches and
+//     deletes do not count as reads, so a caller that only lists sees the
+//     instance only once gets, operation reads or Settle reveal it. A create
+//     of the same ID meanwhile
+//     answers 409 ALREADY_EXISTS, as AIP-133 directs for a name in use;
+//     Managed Lustre does not document the window, so that answer is
+//     inferred. [Server.Instances] and [Server.LookupInstance] show the
+//     instance throughout.
+//   - A delete of an instance whose delete is in progress finishes that
+//     delete first and answers 404 NOT_FOUND. Managed Lustre does not
+//     document what it answers; it may refuse with 400 FAILED_PRECONDITION
+//     instead, which a test can script with a [fault.Rule] for the delete
+//     method with Nth 2 and a [fault.Reject] given that code by
+//     [fault.Fault.WithRPCCode].
 //   - A call that repeats an earlier call's requestId in the same project,
 //     for the same method, gets that call's operation back without taking
 //     effect again. The server keeps the last 10,000 operations.
@@ -109,6 +128,7 @@ import (
 	"github.com/parallelworks/squall/access"
 	"github.com/parallelworks/squall/fault"
 	"github.com/parallelworks/squall/internal/reason"
+	"github.com/parallelworks/squall/internal/rpccode"
 	"github.com/parallelworks/squall/internal/stub"
 )
 
@@ -125,7 +145,8 @@ type Server struct {
 	policy *access.Policy
 	now    func() time.Time
 
-	settleAfter int
+	settleAfter  int
+	visibleAfter int
 
 	mu         sync.Mutex
 	nextID     uint64
@@ -154,6 +175,11 @@ func WithClock(now func() time.Time) Option {
 // WithSettleAfter holds each change in progress for n reads of the instance or its operation (0, the default, finishes it at once; a negative n waits for [Server.Settle]).
 func WithSettleAfter(n int) Option {
 	return func(s *Server) { s.settleAfter = n }
+}
+
+// WithVisibleAfter keeps a new instance out of sight for n gets of it or reads of its operation, with its create not done (0, the default, shows it at once; a negative n waits for [Server.Settle]); a list does not count.
+func WithVisibleAfter(n int) Option {
+	return func(s *Server) { s.visibleAfter = n }
 }
 
 // New returns an empty server.
@@ -540,6 +566,8 @@ type apiError struct {
 	Reason   string
 	Domain   string
 	Metadata map[string]string
+	// code, when set, is the google.rpc.Code the error carries in place of the one its status maps to.
+	code fault.RPCCode
 }
 
 func (e *apiError) Error() string { return fmt.Sprintf("%d %s", e.Status, e.Message) }
@@ -566,36 +594,8 @@ func faultError(f fault.Fault) *apiError {
 		Message: f.ErrorMessage(),
 		Reason:  reason.UpperSnake(f.Reason),
 		Domain:  "lustre.googleapis.com",
+		code:    f.RPCCode,
 	}
-}
-
-// rpcCodes follow Google's HTTP mapping of google.rpc.Code.
-var rpcCodes = map[int]struct {
-	code int
-	name string
-}{
-	http.StatusBadRequest:          {3, "INVALID_ARGUMENT"},
-	http.StatusUnauthorized:        {16, "UNAUTHENTICATED"},
-	http.StatusForbidden:           {7, "PERMISSION_DENIED"},
-	http.StatusNotFound:            {5, "NOT_FOUND"},
-	http.StatusConflict:            {6, "ALREADY_EXISTS"},
-	http.StatusPreconditionFailed:  {9, "FAILED_PRECONDITION"},
-	http.StatusTooManyRequests:     {8, "RESOURCE_EXHAUSTED"},
-	499:                            {1, "CANCELLED"},
-	http.StatusInternalServerError: {13, "INTERNAL"},
-	http.StatusNotImplemented:      {12, "UNIMPLEMENTED"},
-	http.StatusServiceUnavailable:  {14, "UNAVAILABLE"},
-	http.StatusGatewayTimeout:      {4, "DEADLINE_EXCEEDED"},
-}
-
-func rpcCode(status int) (int, string) {
-	if c, ok := rpcCodes[status]; ok {
-		return c.code, c.name
-	}
-	if status >= 500 {
-		return 13, "INTERNAL"
-	}
-	return 2, "UNKNOWN"
 }
 
 // rpcStatus holds the HTTP status in an error response but the rpc code in an operation.
@@ -621,15 +621,13 @@ func (e *apiError) details() []*errorInfo {
 }
 
 func (e *apiError) operationStatus() *rpcStatus {
-	code, _ := rpcCode(e.Status)
-	return &rpcStatus{Code: code, Message: e.Message, Details: e.details()}
+	return &rpcStatus{Code: int(rpccode.Of(e.Status, e.code)), Message: e.Message, Details: e.details()}
 }
 
 func writeError(w http.ResponseWriter, e *apiError) {
-	_, name := rpcCode(e.Status)
 	writeJSON(w, e.Status, struct {
 		Error rpcStatus `json:"error"`
-	}{rpcStatus{Code: e.Status, Message: e.Message, Status: name, Details: e.details()}})
+	}{rpcStatus{Code: e.Status, Message: e.Message, Status: rpccode.Of(e.Status, e.code).String(), Details: e.details()}})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

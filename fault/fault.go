@@ -5,6 +5,22 @@
 // every call with [Injector.Decide]. Given the same seed and the same order of
 // calls, it makes the same decisions, so a failure found by a random run
 // replays exactly.
+//
+// The Google stand-ins that report a google.rpc.Code, Managed Lustre
+// (gcp/lustre), Service Networking, Service Usage, Resource Manager and
+// BigQuery, map a failure's HTTP status to one as Google does: 409 is
+// ALREADY_EXISTS and 500 is INTERNAL. [Fault.WithRPCCode] chooses another
+// code for them, such as ABORTED, which Google also sends as 409, or UNKNOWN,
+// also sent as 500:
+//
+//	fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted)
+//
+// A long-running operation ends with the chosen code, which a client reads
+// from the operation. A rejected call names it as its error's status; the
+// REST clients take a rejected call's code from its HTTP status instead.
+// Compute Engine (gcp/compute) and Cloud Storage (gcp/storage) carry no
+// google.rpc.Code and ignore the chosen one: their clients derive a code from
+// the HTTP status alone, so a 409 reaches them as ABORTED.
 package fault
 
 import (
@@ -73,6 +89,12 @@ type Fault struct {
 	// Message, when set, is the error's human-readable message, so a fault can
 	// carry the wording of a specific failure that the caller tells apart.
 	Message string
+	// RPCCode, when set, is the google.rpc.Code given in place of the one
+	// Status maps to, by the Google stand-ins that report one: Managed Lustre,
+	// Service Networking, Service Usage, Resource Manager and BigQuery.
+	// Compute Engine, Cloud Storage and the other stand-ins ignore it. A code
+	// google.rpc.Code does not define is reported as UNKNOWN.
+	RPCCode RPCCode
 	// Delay is how long the server waits before it handles the call.
 	Delay time.Duration
 }
@@ -80,6 +102,21 @@ type Fault struct {
 // WithMessage returns f with its error message set to message.
 func (f Fault) WithMessage(message string) Fault {
 	f.Message = message
+	return f
+}
+
+// WithRPCCode returns f with its google.rpc.Code set to code, for a failure
+// that Status alone cannot name, such as ABORTED, which Google sends as 409
+// like ALREADY_EXISTS. A stand-in that reports codes, as [Fault.RPCCode]
+// lists, ends a ModeFailOperation operation with code, and names code as the
+// status of a ModeReject or ModeFailAfter error. When f has no Status, it
+// takes the one Google sends code as. CodeOK leaves the code to Status and
+// sets no Status.
+func (f Fault) WithRPCCode(code RPCCode) Fault {
+	f.RPCCode = code
+	if f.Status == 0 && code != CodeOK {
+		f.Status = code.HTTPStatus()
+	}
 	return f
 }
 
@@ -97,6 +134,9 @@ func (f Fault) String() string {
 	b.WriteString(f.Mode.String())
 	if f.Status != 0 {
 		fmt.Fprintf(&b, " %d", f.Status)
+	}
+	if f.RPCCode != CodeOK {
+		fmt.Fprintf(&b, " %s", f.RPCCode)
 	}
 	if f.Reason != "" {
 		fmt.Fprintf(&b, " %s", f.Reason)
