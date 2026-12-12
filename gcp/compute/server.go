@@ -41,18 +41,38 @@
 //     call that makes them returns, so the SDK's Operation.Wait returns at
 //     once. [WithSettleAfter] holds them in progress, with their operation
 //     RUNNING, for more reads or until [Server.Settle]: a new instance is
-//     PROVISIONING and then STAGING, a stopping or deleted one STOPPING, a
-//     starting or resuming one STAGING, a suspending one SUSPENDING, a new
-//     snapshot CREATING and a deleted one DELETING, and a new address,
-//     regional or global, RESERVING with no address field until it is
-//     RESERVED with its IP. Addresses have no state for deletion, so a
-//     deleted address keeps its status until its delete finishes. The IP a
-//     RESERVING address will hold is taken already: no other address or
-//     instance can have it. [Server.PutAddress] sets up an address another
-//     caller is reserving, RESERVING until [Server.Settle] whatever the
-//     reads. A change to an instance or address that has another in
-//     progress finishes that one first. Every other change finishes before
-//     its call returns.
+//     PROVISIONING and then STAGING, a stopping or deleted one STOPPING,
+//     after PENDING_STOP if it shuts down gracefully, a starting or resuming
+//     one STAGING, a suspending one SUSPENDING, a new snapshot CREATING and a
+//     deleted one DELETING, and a new address, regional or global, RESERVING
+//     with no address field until it is RESERVED with its IP. Addresses have
+//     no state for deletion, so a deleted address keeps its status until its
+//     delete finishes. The IP a RESERVING address will hold is taken already:
+//     no other address or instance can have it. [Server.PutAddress] sets up
+//     an address another caller is reserving, RESERVING until [Server.Settle]
+//     whatever the reads. A change to an instance or address that has
+//     another in progress finishes that one first. Every other change
+//     finishes before its call returns.
+//   - An instance whose scheduling.gracefulShutdown is enabled shuts down
+//     gracefully when a stop or delete finds it RUNNING, unless the call sets
+//     noGracefulShutdown: it is PENDING_STOP and then STOPPING, with
+//     resourceStatus.shutdownDetails giving the stopState, the targetState,
+//     STOPPED or DELETED, and while PENDING_STOP the maxDuration, 10 minutes
+//     unless set. The maxDuration, from 1 second to 6 hours, is not timed:
+//     the shutdown lasts as long as [WithSettleAfter] holds the change, and
+//     the last read in progress shows STOPPING. While PENDING_STOP, an
+//     instance refuses start, suspend and resume, whose operations fail with
+//     resourceNotReady, as Compute Engine refuses to restart or suspend it; a
+//     stop or delete, with noGracefulShutdown or without, finishes the change
+//     in progress first, as it does for a STOPPING instance. Instances a
+//     group deletes do not shut down gracefully.
+//   - [Server.PutInstance] sets up an instance RUNNING, or as another
+//     caller's change left it, until [Server.Settle] or a change to the
+//     instance finishes that change: PENDING_STOP, ending TERMINATED or
+//     deleted, or DEPROVISIONING, ending TERMINATED. Compute Engine reports
+//     DEPROVISIONING for an instance halted while its network, quota, IP and
+//     disks are torn down, but documents no transition through it, so no
+//     call leads to it.
 //   - A call that repeats an earlier call's requestId in the same project, for
 //     the same method, gets that call's operation back without taking effect
 //     again. The server keeps the last 10,000 operations.
