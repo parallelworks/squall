@@ -28,6 +28,8 @@ var basePermissions = map[string][]string{
 	"storage.buckets.delete":              {"storage.buckets.delete"},
 	"storage.buckets.lockRetentionPolicy": {"storage.buckets.update"},
 	"storage.buckets.restore":             {"storage.buckets.restore"},
+	"storage.buckets.getIamPolicy":        {"storage.buckets.getIamPolicy"},
+	"storage.buckets.setIamPolicy":        {"storage.buckets.setIamPolicy"},
 	"storage.objects.list":                {"storage.objects.list"},
 	"storage.objects.get":                 {"storage.objects.get"},
 	"storage.objects.patch":               {"storage.objects.update"},

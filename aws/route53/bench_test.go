@@ -33,3 +33,19 @@ func BenchmarkChangeAndListRecordSets(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkListHostedZonesByName(b *testing.B) {
+	s := route53.New()
+	for i := range 1000 {
+		body := fmt.Sprintf(`<CreateHostedZoneRequest><Name>zone-%d.example.internal</Name><CallerReference>ref-%d</CallerReference>
+<VPC><VPCRegion>us-east-1</VPCRegion><VPCId>vpc-1</VPCId></VPC></CreateHostedZoneRequest>`, i, i)
+		if code, body := do(b, s, http.MethodPost, "/2013-04-01/hostedzone", body); code != http.StatusCreated {
+			b.Fatalf("create = %d %s", code, body)
+		}
+	}
+	for b.Loop() {
+		if code, body := do(b, s, http.MethodGet, "/2013-04-01/hostedzonesbyname?dnsname=zone-500.example.internal", ""); code != http.StatusOK {
+			b.Fatalf("list = %d %s", code, body)
+		}
+	}
+}

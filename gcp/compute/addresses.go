@@ -19,6 +19,10 @@ const (
 	addressExternal = "EXTERNAL"
 	addressInternal = "INTERNAL"
 
+	addressReserving = "RESERVING"
+	addressReserved  = "RESERVED"
+	addressInUse     = "IN_USE"
+
 	maxListResults = 500
 	maxLabels      = 64
 	maxLabelLength = 63
@@ -47,13 +51,52 @@ type Address struct {
 	Labels            map[string]string `json:"labels,omitzero"`
 	LabelFingerprint  string            `json:"labelFingerprint"`
 	Users             []string          `json:"users,omitzero"`
+
+	op *operation
+	// pendingIP is the IP a RESERVING address holds but shows only once RESERVED.
+	pendingIP string
 }
 
 func (a *Address) clone() Address {
 	c := *a
 	c.Labels = maps.Clone(a.Labels)
 	c.Users = slices.Clone(a.Users)
+	c.op, c.pendingIP = nil, ""
 	return c
+}
+
+// ip is the IP a holds, shown or not.
+func (a *Address) ip() string { return cmp.Or(a.Address, a.pendingIP) }
+
+func (a *Address) reserving() {
+	a.Status, a.Address, a.pendingIP = addressReserving, "", a.ip()
+}
+
+func (a *Address) reserved() {
+	a.Status, a.Address, a.pendingIP, a.op = addressReserved, a.ip(), "", nil
+}
+
+// startReservation starts the insert of a, stored with its IP, which is
+// RESERVING until the insert's operation finishes. The caller holds s.mu.
+func (s *Server) startReservation(r *http.Request, reqID, path string, a *Address) *operation {
+	a.reserving()
+	op := s.startOperation(r, reqID, "insert", path, a.ID, nil, a.reserved)
+	if op.complete != nil {
+		a.op = op
+	}
+	return op
+}
+
+// settledAddress returns the named address in scope once the change in
+// progress on it has finished, as a change made while another is in progress
+// waits for it. The caller holds s.mu.
+func (s *Server) settledAddress(scope, name string) (*Address, bool) {
+	a, ok := s.lookup(scope, name)
+	if ok && a.op != nil {
+		s.finish(a.op)
+		a, ok = s.lookup(scope, name)
+	}
+	return a, ok
 }
 
 func addressPath(region, name string) string { return region + "/addresses/" + name }
@@ -175,13 +218,13 @@ func (s *Server) store(region string, a Address) (*Address, *apiError) {
 	if a.AddressType == addressExternal {
 		a.NetworkTier = cmp.Or(a.NetworkTier, "PREMIUM")
 	}
-	a.Status = cmp.Or(a.Status, "RESERVED")
+	a.Status = cmp.Or(a.Status, addressReserved)
 	a.Region = selfLinkBase + region
 	a.SelfLink = selfLinkBase + addressPath(region, a.Name)
 	a.LabelFingerprint = fingerprint(a.Labels)
 	path := addressPath(region, a.Name)
 	if old, ok := set.byName[a.Name]; ok {
-		delete(s.ipHolders, ipKey(region, old.AddressType, old.Address))
+		delete(s.ipHolders, ipKey(region, old.AddressType, old.ip()))
 	}
 	if a.Address == "" {
 		a.Address = s.allocate(region, a.AddressType)
@@ -251,16 +294,19 @@ func (s *Server) insertAddress(r *http.Request, opFault *apiError) (any, *apiErr
 	if err != nil {
 		return nil, err
 	}
-	return encoded(s.startOperation(r, reqID, "insert", path, a.ID, nil, nil)), nil
+	return encoded(s.startReservation(r, reqID, path, a)), nil
 }
 
 func (s *Server) getAddress(r *http.Request, _ *apiError) (any, *apiError) {
-	region, name := scopeOf(r), r.PathValue("name")
+	scope, name := scopeOf(r), r.PathValue("name")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	a, ok := s.lookup(region, name)
+	a, ok := s.lookup(scope, name)
 	if !ok {
-		return nil, notFound(addressPath(region, name))
+		return nil, notFound(addressPath(scope, name))
+	}
+	if s.observe(a.op); !s.addressMap(scope)[scope].has(name) {
+		return nil, notFound(addressPath(scope, name))
 	}
 	c := a.clone()
 	return &c, nil
@@ -278,21 +324,31 @@ func (s *Server) deleteAddress(r *http.Request, opFault *apiError) (any, *apiErr
 	if op, ok := s.requests[reqID]; ok {
 		return encoded(op), nil
 	}
-	a, ok := s.lookup(region, name)
+	a, ok := s.settledAddress(region, name)
 	if !ok {
 		return nil, notFound(path)
 	}
-	if opFault == nil {
-		s.addressMap(region)[region].remove(name)
-		key := ipKey(region, a.AddressType, a.Address)
-		if len(a.Users) > 0 {
-			// The API releases an address in use, and the IP stays with its user until the user goes.
-			s.ipHolders[key] = strings.TrimPrefix(a.Users[0], selfLinkBase)
-		} else {
-			delete(s.ipHolders, key)
-		}
+	if opFault != nil {
+		return encoded(s.startOperation(r, reqID, "delete", path, a.ID, opFault, nil)), nil
 	}
-	return encoded(s.startOperation(r, reqID, "delete", path, a.ID, opFault, nil)), nil
+	op := s.startOperation(r, reqID, "delete", path, a.ID, nil, func() { s.removeAddress(region, a) })
+	if op.complete != nil {
+		a.op = op
+	}
+	return encoded(op), nil
+}
+
+// removeAddress deletes a from scope. The caller holds s.mu.
+func (s *Server) removeAddress(scope string, a *Address) {
+	s.addressMap(scope)[scope].remove(a.Name)
+	a.op = nil
+	key := ipKey(scope, a.AddressType, a.Address)
+	if len(a.Users) > 0 {
+		// The API releases an address in use, and the IP stays with its user until the user goes.
+		s.ipHolders[key] = strings.TrimPrefix(a.Users[0], selfLinkBase)
+	} else {
+		delete(s.ipHolders, key)
+	}
 }
 
 type setLabelsRequest struct {
@@ -322,7 +378,7 @@ func (s *Server) setAddressLabels(r *http.Request, opFault *apiError) (any, *api
 	if op, ok := s.requests[reqID]; ok {
 		return encoded(op), nil
 	}
-	a, ok := s.lookup(region, name)
+	a, ok := s.settledAddress(region, name)
 	if !ok {
 		return nil, notFound(path)
 	}
@@ -347,7 +403,8 @@ func (s *Server) listAddresses(r *http.Request, _ *apiError) (any, *apiError) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return listScope(s.addressMap(scope)[scope], q, "compute#addressList", scope+"/addresses", nil), nil
+	seen := s.observer()
+	return listScope(s.addressMap(scope)[scope], q, "compute#addressList", scope+"/addresses", func(a *Address) { seen(a.op) }), nil
 }
 
 // Addresses returns every address the server holds, ordered by selfLink.
@@ -371,18 +428,31 @@ func (s *Server) LookupAddress(project, region, name string) (Address, bool) {
 }
 
 // PutAddress stores a in project and region as if it had been inserted,
-// replacing an address of the same name, and returns it as stored. It fills in
-// what a leaves empty, such as the ID and an IP address. Use it to set up
-// state, such as a name another owner already holds.
+// replacing an address of the same name once any change in progress on it
+// has finished, and returns it as stored. It fills in what a leaves empty,
+// such as the ID, the IP address and the status, RESERVED. Use it to set up
+// state, such as a name another owner already holds. With Status RESERVING,
+// the address is one whose insert another caller started: it shows no IP and
+// stays RESERVING until [Server.Settle] or a change to it, when it takes the
+// IP a names or the next free one.
 func (s *Server) PutAddress(project, region string, a Address) (Address, error) {
 	if err := validate(&a); err != nil {
 		return Address{}, err
 	}
+	if !slices.Contains([]string{"", addressReserving, addressReserved, addressInUse}, a.Status) {
+		return Address{}, invalid("Invalid value for field 'resource.status': '%s'. Must be RESERVING, RESERVED or IN_USE.", a.Status)
+	}
+	scope := "projects/" + project + "/regions/" + region
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	stored, err := s.store("projects/"+project+"/regions/"+region, a)
+	s.settledAddress(scope, a.Name)
+	stored, err := s.store(scope, a)
 	if err != nil {
 		return Address{}, err
+	}
+	if stored.Status == addressReserving {
+		stored.reserving()
+		stored.op = s.untilSettle(stored.reserved)
 	}
 	return stored.clone(), nil
 }
