@@ -26,7 +26,7 @@ failure replays from its seed.
 | [`aws/ec2`](https://pkg.go.dev/github.com/parallelworks/squall/aws/ec2) | Amazon EC2: instances (run with client tokens into a subnet, the default VPC or several network interfaces across an instance type's network cards, EFA included; describe with filters and pages, start, stop, terminate, change type or which attached volumes terminating deletes), images (describe, register from snapshots, deregister, or set up without a root device), instance types with their network cards and EFA support, EBS volumes (create, copy, describe, attach, detach, delete, optionally kept listed as `deleted`, or fail into `error`), EBS snapshots (create, copy across regions, describe with filters and pages, delete, or fail into `error`), placement groups (create, describe and delete, through `pending` and `deleting`), tags (create, delete, describe, with the reserved `aws:` tags AWS services set), Elastic IP addresses (allocate, describe, release, associate with an interface or instance, disassociate), network interfaces (create with client tokens, describe, delete, attaching and detaching), and VPC networking: default VPCs, VPCs and their DNS attributes, subnets and whether they map public IP addresses on launch, availability zones, internet gateways (create, attach, detach, delete), NAT gateways on Elastic IP addresses, route tables with their routes and subnet associations, DHCP options, security groups (create, describe groups and rules with filters and pages, authorize and revoke ingress and egress rules, delete) with each VPC's default group, and VPC attachments to transit gateways the test sets up, refusing deletes with dependencies as EC2 does. |
 | [`aws/efs`](https://pkg.go.dev/github.com/parallelworks/squall/aws/efs) | Amazon EFS: file systems (create with creation tokens and FileSystemAlreadyExists naming the existing one, performance and throughput modes and encryption, describe by ID or token or all with pages, delete refused with FileSystemInUse while mount targets remain), mount targets (create in subnets the test sets up, with an address from the subnet's range and one per availability zone and VPC as EFS enforces, describe by file system or ID with pages, delete), tags, and lifecycle states from creating to available and from deleting to gone that a test can hold. |
 | [`aws/fsx`](https://pkg.go.dev/github.com/parallelworks/squall/aws/fsx) | Amazon FSx: Lustre file systems (create with client request tokens and FSx's capacity, deployment type, throughput, storage type, Lustre version and S3 data repository rules, describe by ID or with pages, delete) that go from CREATING to AVAILABLE or end in FAILED, and from DELETING to gone, as describes see them, and their tags (tag, untag, list with pages). |
-| [`aws/iam`](https://pkg.go.dev/github.com/parallelworks/squall/aws/iam) | AWS Identity and Access Management: roles (create with IAM's checks of names, paths, trust policies and tags, get, delete refusing a role that still has policies attached), their managed policies (attach within the per-role quota, detach, list with path prefixes and pages), and the policy simulator (SimulatePrincipalPolicy, which answers each action allowed or an implicit deny from the access policy the test grants a user, group or role, 100 results to a page). |
+| [`aws/iam`](https://pkg.go.dev/github.com/parallelworks/squall/aws/iam) | AWS Identity and Access Management: roles (create with IAM's checks of names, paths, trust policies and tags, get, delete refusing a role that still has policies attached), their managed policies (attach within the per-role quota, detach, list with path prefixes and pages), and the policy simulator (SimulatePrincipalPolicy, which answers each action allowed, an implicit deny or an explicit deny from the access policy the test grants a user, group or role and the inline policies it gives one, whose Deny statements win over every allow and are named in the matched statements, 100 results to a page). |
 | [`aws/route53`](https://pkg.go.dev/github.com/parallelworks/squall/aws/route53) | Amazon Route 53: public and private hosted zones (create with caller references, get, list and list by name with pages, delete), public zones' delegation sets, private zones' VPC associations, tags, and record sets (change in atomic batches with CREATE, UPSERT and DELETE, list with pages), and changes (get). |
 | [`aws/s3`](https://pkg.go.dev/github.com/parallelworks/squall/aws/s3) | Amazon S3: general purpose buckets (create, head, list with pages and filters, delete), their tags, versioning, policy, CORS rules and request payment, other accounts' buckets, whose policies may grant reads such as `HeadBucket`, objects (put, delete one or many, with per-key errors a fault can script, list with pages, prefixes and delimiters, list versions and delete markers), multipart uploads (create, upload parts, complete with S3's part checks, abort, list uploads and parts with pages), and Object Lock: bucket configuration with default retention, per-version GOVERNANCE and COMPLIANCE retention and legal holds that refuse deletes of a locked version, with governance bypass, on the server's clock. |
 | [`aws/sagemaker`](https://pkg.go.dev/github.com/parallelworks/squall/aws/sagemaker) | Amazon SageMaker AI: Studio domains (create with a home file system, domain security group and URL, describe, list with pages, delete with a retention policy), user profiles (create, describe, list with domain and name filters and pages, delete), spaces and apps (list with filters and pages, delete, with deleted apps listed as Deleted), endpoints, feature groups and monitoring schedules (list with filters, sorting and pages, delete), tags (list) and presigned domain URLs. Domains, profiles and the rest move from Pending to InService and from Deleting to gone as describes and lists see them, deletes that SageMaker refuses while something depends on the resource fail with ResourceInUse, and a check stands in for an execution role IAM has not yet propagated. |
@@ -674,24 +674,42 @@ For AWS IAM:
   with `InvalidInput`.
 - Role names are unique without regard to case. A role's trust policy comes
   back URL-encoded, as IAM returns policy documents, and is checked for its
-  JSON shape and the 2,048-character quota, not for its principals. Inline
-  policies, instance profiles and permissions boundaries are not modeled, so
-  `DeleteRole` fails with `DeleteConflict` only while managed policies are
-  attached.
+  JSON shape and the 2,048-character quota, not for its principals. Instance
+  profiles and permissions boundaries are not modeled, nor are inline
+  policies beyond those `PutPrincipalPolicy` gives a principal for
+  simulation, so `DeleteRole` fails with `DeleteConflict` only while managed
+  policies are attached.
 - Managed policies are only names: any AWS managed policy ARN attaches, and a
   customer managed one once `PutPolicy` holds it; others fail with
   `NoSuchEntity`. A role holds 10, IAM's default quota, unless
   `WithAttachedPolicyLimit` sets another or none. Attached policies list by
   ARN, 100 to a page by default.
 - `SimulatePrincipalPolicy` answers for a user, group or role from the
-  `access.Policy` the test grants it with `WithPrincipal` or `PutPrincipal`:
-  each action is `allowed` when the policy grants it and `implicitDeny`
-  otherwise, for the resource `*`, so explicit denies are not modeled. A role
-  the server holds without a grant is denied everything, and an unknown
-  principal fails with `NoSuchEntity`. Action names with wildcards fail with
-  `InvalidInput`, and resources, conditions and extra policies are rejected
-  as unsupported. Results page 100 to a response unless `MaxItems` says
-  otherwise, with `IsTruncated` and a `Marker`.
+  `access.Policy` the test grants it with `WithPrincipal` or `PutPrincipal`
+  and the inline policies it gives it with `WithPrincipalPolicy` or
+  `PutPrincipalPolicy`: JSON identity policies whose statements `Allow` or
+  `Deny` an `Action` or `NotAction`, with IAM's `*` and `?` wildcards, on the
+  resource `*`. As in IAM's
+  [policy evaluation logic](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html),
+  an action is `explicitDeny` when a `Deny` statement covers it, even if a
+  statement or the grant allows it, `allowed` when an `Allow` statement or
+  the grant covers it, and `implicitDeny` otherwise. `MatchedStatements`
+  names the statements that decided, only the `Deny` ones when any applies,
+  by policy name, the principal's kind as the policy type, and their start
+  and end in the document; an action the grant alone allows matches none. A
+  role the server holds with neither is denied everything, and an unknown
+  principal fails with `NoSuchEntity`. Conditions, resources other than `*`,
+  managed policies' documents, permissions boundaries, service control
+  policies and a user's groups' policies are not modeled: a policy with a
+  `Condition`, `NotResource` or another `Resource` is refused. Action names
+  with wildcards fail with `InvalidInput`, and resources, conditions and
+  extra policies in the request are rejected as unsupported. Results page
+  100 to a response unless `MaxItems` says otherwise, with `IsTruncated` and
+  a `Marker`.
+- A principal's grant and inline policies decide only what
+  `SimulatePrincipalPolicy` answers. What a caller may do, on this server or
+  another AWS stand-in, is what that server's `WithPolicy` grants, and an
+  `access.Policy` has no deny, so an explicit deny shows only in simulation.
 - A fault rule's `Resource` is the role name, or the `PolicySourceArn` for
   `SimulatePrincipalPolicy`.
 
