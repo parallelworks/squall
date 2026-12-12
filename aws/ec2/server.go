@@ -55,6 +55,15 @@
 //     with InvalidInstanceID unless the instance is running or stopped; with
 //     a NetworkInterfaceId it fails with IncorrectInstanceState while the
 //     interface's instance is pending.
+//   - An interface's attachment, by a launch or [Server.AttachNetworkInterface],
+//     and its detachment, by [Server.DetachNetworkInterface], complete at
+//     once by default. Under [WithSettleAfter] the interface reads attaching
+//     or detaching, and its attachment the same, until enough describes see
+//     it or [Server.Settle]; a launch's interfaces also finish attaching when
+//     the instance settles to running. DeleteNetworkInterface takes only an
+//     available interface (else InvalidNetworkInterface.InUse).
+//     [Server.PutNetworkInterface] sets up an interface in any status EC2
+//     lists, "associated" included, which no call here makes.
 //   - A CreateNetworkInterface, RunInstances, CreateVolume or CopyVolumes
 //     that repeats a ClientToken in the same region with the same parameters
 //     gets what the first call created without taking effect again: the
@@ -158,13 +167,24 @@
 //     DescribeSnapshots sees them, and record the volume's size and
 //     encryption, not its data. A volume from a snapshot the server holds is
 //     the snapshot's size unless set; any other snapshot ID is recorded, not
-//     read, and a volume from it without a size is 8 GiB. Snapshots and
-//     placement groups are deleted at once rather than passing through a
-//     deleting state. DeleteSnapshot fails with InvalidSnapshot.InUse while a
+//     read, and a volume from it without a size is 8 GiB. Snapshots are
+//     deleted at once rather than passing through a deleting state.
+//     DeleteSnapshot fails with InvalidSnapshot.InUse while a
 //     registered image maps the snapshot. Every snapshot is the caller's own:
 //     DescribeSnapshots with an owner other than "self" lists none, and
-//     snapshots report no owner ID. CreatePlacementGroup needs a GroupName
-//     and a Strategy, which EC2 makes optional.
+//     snapshots report no owner ID.
+//   - CreatePlacementGroup needs a GroupName and a Strategy, which EC2 makes
+//     optional. By default a group is available at once and a deleted one
+//     gone at once. Under [WithSettleAfter] a new group reads pending and a
+//     deleted one deleting until enough describes see it or
+//     [Server.Settle]. While a group is deleting, CreatePlacementGroup of
+//     its name fails with InvalidPlacementGroup.Duplicate, a launch into it
+//     with InvalidPlacementGroup.Unknown, and DeletePlacementGroup succeeds
+//     without change; a launch into a pending group is accepted. EC2
+//     documents the deleted state but nothing about a deleted group staying
+//     visible, so a deleted group is gone unless [Server.PutPlacementGroup]
+//     sets one up, which stays listed, unusable, until a group of its name
+//     is created or put.
 //   - CopyVolumes copies an available or in-use volume into a new volume in
 //     its zone that starts creating, with SourceVolumeId set, the source's
 //     size unless a larger Size is given, gp2 unless a VolumeType is given,
@@ -411,14 +431,17 @@ func WithAddressLimit(n int) Option {
 	return func(s *Server) { s.addressLimit = n }
 }
 
-// WithSettleAfter sets how many describes see an instance, volume or snapshot
-// in a transitional state, such as pending or stopping, before one shows the
-// state it settles in: DescribeInstances calls for an instance,
-// DescribeVolumes calls for a volume and DescribeSnapshots calls for a
-// snapshot, counting each call that names it or names no IDs. The default, 0,
-// settles it on the first describe, and a volume's delete at the call, so the
-// SDK's waiters return at once. A negative n settles it only on
-// [Server.Settle].
+// WithSettleAfter sets how many describes see an instance, volume, snapshot,
+// network interface or placement group in a transitional state, such as
+// pending, stopping or attaching, before one shows the state it settles in:
+// DescribeInstances calls for an instance, DescribeVolumes calls for a
+// volume, DescribeSnapshots calls for a snapshot, DescribeNetworkInterfaces
+// calls for an interface and DescribePlacementGroups calls for a placement
+// group, counting each call that names it or names no IDs. The default, 0,
+// settles it on the first describe, and completes a volume's delete, an
+// interface's attachment or detachment and a placement group's creation or
+// deletion at the call, so the SDK's waiters return at once. A negative n
+// settles it only on [Server.Settle].
 func WithSettleAfter(n int) Option {
 	return func(s *Server) { s.settleAfter = n }
 }
