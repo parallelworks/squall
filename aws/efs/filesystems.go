@@ -209,7 +209,7 @@ func (rs *regionState) mountTargetCounts() map[string]int {
 func (s *Server) createFileSystemTarget(c *call) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	if in := c.in.(*createFileSystemInput); in.CreationToken != nil {
 		if id, ok := rs.tokens[*in.CreationToken]; ok {
 			return c.region + "/" + id
@@ -262,12 +262,35 @@ func (s *Server) createFileSystem(c *call) (int, any, *apiError) {
 	if in.CreationToken == nil || !validToken(*in.CreationToken) {
 		return 0, nil, badRequest("CreationToken must be 1 to %d ASCII characters", maxCreationToken)
 	}
+	token := *in.CreationToken
+	fs, invalid := s.newFileSystem(c, in)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id, ok := s.lookupRegion(c.region).tokens[token]; ok {
+		return 0, nil, fileSystemAlreadyExists(token, id)
+	}
+	if invalid != nil {
+		return 0, nil, invalid
+	}
+	rs := s.region(c.region)
+	fs.FileSystemID = c.newID
+	if _, taken := rs.fileSystems[fs.FileSystemID]; fs.FileSystemID == "" || taken {
+		fs.FileSystemID = unusedID(s, "fs", rs.fileSystems)
+	}
+	s.store(rs, fs)
+	return http.StatusCreated, s.render(fs, nil), nil
+}
+
+// newFileSystem returns the file system a create with a valid token makes,
+// or why the rest of the request is invalid.
+func (s *Server) newFileSystem(c *call, in *createFileSystemInput) (*FileSystem, *apiError) {
 	if in.AvailabilityZoneName != nil {
-		return 0, nil, badRequest("squall: One Zone file systems are not supported")
+		return nil, badRequest("squall: One Zone file systems are not supported")
 	}
 	tags, err := tagMap(in.Tags)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	fs := &FileSystem{
 		Region: c.region, CreationToken: *in.CreationToken, CreationTime: time.Now(), LifeCycleState: stateCreating,
@@ -292,21 +315,9 @@ func (s *Server) createFileSystem(c *call) (int, any, *apiError) {
 		fs.Backup = *in.Backup
 	}
 	if err := checkFileSystem(fs); err != nil {
-		return 0, nil, badRequest("%v", err)
+		return nil, badRequest("%v", err)
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rs := s.region(c.region)
-	if id, ok := rs.tokens[fs.CreationToken]; ok {
-		return 0, nil, fileSystemAlreadyExists(fs.CreationToken, id)
-	}
-	fs.FileSystemID = c.newID
-	if _, taken := rs.fileSystems[fs.FileSystemID]; fs.FileSystemID == "" || taken {
-		fs.FileSystemID = unusedID(s, "fs", rs.fileSystems)
-	}
-	s.store(rs, fs)
-	return http.StatusCreated, s.render(fs, nil), nil
+	return fs, nil
 }
 
 // store adds fs to rs, filling in the default key of an encrypted file system. The caller holds s.mu.
@@ -331,12 +342,16 @@ func (s *Server) describeFileSystems(c *call) (int, any, *apiError) {
 	if err != nil {
 		return 0, nil, err
 	}
+	start, err := pageStart(c.query, "Marker")
+	if err != nil {
+		return 0, nil, err
+	}
 	if c.query.Has("FileSystemId") && c.query.Has("CreationToken") {
 		return 0, nil, badRequest("squall: DescribeFileSystems takes a FileSystemId or a CreationToken, not both")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	var matched []*FileSystem
 	switch {
 	case c.query.Has("FileSystemId"):
@@ -360,10 +375,7 @@ func (s *Server) describeFileSystems(c *call) (int, any, *apiError) {
 			}
 		}
 	}
-	got, next, err := page(matched, func(fs *FileSystem) string { return fs.FileSystemID }, "Marker", c.query.Get("Marker"), limit)
-	if err != nil {
-		return 0, nil, err
-	}
+	got, next := page(matched, func(fs *FileSystem) string { return fs.FileSystemID }, start, limit)
 	counts := rs.mountTargetCounts()
 	out := describeFileSystemsOutput{Marker: c.query.Get("Marker"), FileSystems: []fileSystemJSON{}, NextMarker: next}
 	for _, fs := range got {
@@ -375,7 +387,7 @@ func (s *Server) describeFileSystems(c *call) (int, any, *apiError) {
 func (s *Server) deleteFileSystem(c *call) (int, any, *apiError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	fs, err := s.lookupFileSystem(rs, c.region, c.id)
 	if err != nil {
 		return 0, nil, err
@@ -441,7 +453,7 @@ func (s *Server) FileSystems() []FileSystem {
 func (s *Server) LookupFileSystem(region, id string) (FileSystem, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fs, ok := s.region(region).fileSystems[id]
+	fs, ok := s.lookupRegion(region).fileSystems[id]
 	if !ok {
 		return FileSystem{}, false
 	}
@@ -477,11 +489,11 @@ func (s *Server) PutFileSystem(region string, fs FileSystem) (FileSystem, error)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(region)
+	held := s.lookupRegion(region)
 	if fs.FileSystemID == "" {
-		fs.FileSystemID = unusedID(s, "fs", rs.fileSystems)
+		fs.FileSystemID = unusedID(s, "fs", held.fileSystems)
 	}
-	if _, ok := rs.fileSystems[fs.FileSystemID]; ok {
+	if _, ok := held.fileSystems[fs.FileSystemID]; ok {
 		return FileSystem{}, fmt.Errorf("efs: file system %s already exists in %s", fs.FileSystemID, region)
 	}
 	if fs.CreationToken == "" {
@@ -490,11 +502,11 @@ func (s *Server) PutFileSystem(region string, fs FileSystem) (FileSystem, error)
 	if !validToken(fs.CreationToken) {
 		return FileSystem{}, fmt.Errorf("efs: invalid creation token %q", fs.CreationToken)
 	}
-	if id, ok := rs.tokens[fs.CreationToken]; ok {
+	if id, ok := held.tokens[fs.CreationToken]; ok {
 		return FileSystem{}, fmt.Errorf("efs: file system %s already holds creation token %q", id, fs.CreationToken)
 	}
 	stored := &fs
-	s.store(rs, stored)
+	s.store(s.region(region), stored)
 	return stored.clone(), nil
 }
 

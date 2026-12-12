@@ -28,17 +28,18 @@
 //   - CreateFileSystem needs a CreationToken of 1 to 64 ASCII characters,
 //     which the SDK fills in when the caller leaves it out. A token a file
 //     system in the region holds fails with 409 FileSystemAlreadyExists
-//     carrying that file system's ID, whatever the other fields say; the token
-//     is free again once the file system is gone. PerformanceMode defaults to
-//     generalPurpose and ThroughputMode to bursting. Provisioned mode needs
-//     ProvisionedThroughputInMibps of at least 1, which other modes refuse;
-//     maxIO is refused with elastic throughput, and KmsKeyId without
-//     Encrypted; each with BadRequest. The upper limit on provisioned
-//     throughput is not checked. An encrypted file system without a KmsKeyId
-//     reports the alias ARN of EFS's managed key rather than a key ARN. One
-//     Zone file systems (AvailabilityZoneName) are rejected with BadRequest.
-//     Backup is recorded. There is no limit on file systems: a fault rule
-//     with the code FileSystemLimitExceeded stands in for one.
+//     carrying that file system's ID, before the request's other fields are
+//     checked; the token is free again once the file system is gone.
+//     PerformanceMode defaults to generalPurpose and ThroughputMode to
+//     bursting. Provisioned mode needs ProvisionedThroughputInMibps of at
+//     least 1, which other modes refuse; maxIO is refused with elastic
+//     throughput, and KmsKeyId without Encrypted; each with BadRequest. The
+//     upper limit on provisioned throughput is not checked. An encrypted file
+//     system without a KmsKeyId reports the alias ARN of EFS's managed key
+//     rather than a key ARN. One Zone file systems (AvailabilityZoneName) are
+//     rejected with BadRequest. Backup is recorded. There is no limit on file
+//     systems: a fault rule with the code FileSystemLimitExceeded stands in
+//     for one.
 //   - A file system reports a fixed metered size of 6144 bytes, all in
 //     Standard storage, and ReplicationOverwriteProtection ENABLED. Its Name
 //     is its "Name" tag.
@@ -54,11 +55,13 @@
 //   - Subnets are not created through the API: [Server.PutSubnet] and
 //     [WithSubnetLookup] say which exist, with their VPC, availability zone
 //     and IPv4 CIDR block, and CreateMountTarget fails with SubnetNotFound for
-//     any other. A mount target takes the lowest address of its subnet that
-//     no other mount target there holds, skipping the four EC2 keeps at the
-//     start of the block and the last, or the IpAddress the request names,
-//     which must be one of those (else BadRequest) and free (else
-//     IpAddressInUse); a full subnet fails with NoFreeAddressesInSubnet.
+//     any other, and with BadRequest for one the lookup returns without a VPC
+//     ID, a zone or an IPv4 CIDR block. A mount target takes the lowest
+//     address of its subnet that no other mount target there holds, skipping
+//     the four EC2 keeps at the start of the block and the last, or the
+//     IpAddress the request names, which must be one of those (else
+//     BadRequest) and free (else IpAddressInUse); a full subnet fails with
+//     NoFreeAddressesInSubnet.
 //     Addresses and network interfaces are not shared with any EC2 stand-in.
 //     Only IPv4 mount targets are supported: Ipv6Address and an
 //     IpAddressType other than IPV4_ONLY are rejected with BadRequest.
@@ -75,9 +78,11 @@
 //     first DescribeFileSystems or DescribeMountTargets after a change shows
 //     the state it settles in, so polling code sees available, or the
 //     resource gone, at once. [WithSettleAfter] holds them in transition for
-//     more describes, or until [Server.Settle]. Deletes are taken in any
-//     state, creating included, and deleting what is already deleting
-//     succeeds and changes nothing. DeleteFileSystem fails with
+//     more describes, or until [Server.Settle]. A describe counts for every
+//     resource it covers, not only those on the page it answers with, and a
+//     describe refused, for a bad Marker say, counts for none. Deletes are
+//     taken in any state, creating included, and deleting what is already
+//     deleting succeeds and changes nothing. DeleteFileSystem fails with
 //     FileSystemInUse while the file system has any mount target, deleting
 //     ones included.
 //   - Tags apply to file systems; an access point ID or ARN fails with
@@ -183,10 +188,11 @@ func WithFaults(in *fault.Injector) Option {
 
 // WithSettleAfter sets how many describes see a file system or mount target
 // in a transitional state, creating or deleting, before one shows the state
-// it settles in: DescribeFileSystems calls for a file system and
+// it settles in: DescribeFileSystems calls for a file system, counting each
+// call that names it by ID or creation token or names no file system, and
 // DescribeMountTargets calls for a mount target, counting each call that
-// names it or lists it. The default, 0, settles it on the first describe. A
-// negative n settles it only on [Server.Settle].
+// names it or its file system. The default, 0, settles it on the first
+// describe. A negative n settles it only on [Server.Settle].
 func WithSettleAfter(n int) Option {
 	return func(s *Server) { s.settleAfter = n }
 }
@@ -199,7 +205,9 @@ func WithAccountID(id string) Option {
 
 // WithSubnetLookup makes CreateMountTarget and [Server.PutMountTarget] find
 // subnets [Server.PutSubnet] did not add with lookup, by region and subnet ID.
-// The server calls it while holding its lock, so it must not call the server.
+// A subnet it returns takes the ID asked for, and needs a VPC ID, an
+// availability zone and an IPv4 CIDR block, as PutSubnet does. The server
+// calls it without holding its lock, so it may call other stand-ins.
 func WithSubnetLookup(lookup func(region, subnetID string) (Subnet, bool)) Option {
 	return func(s *Server) { s.subnets = lookup }
 }
@@ -405,6 +413,15 @@ func unusedID[V any](s *Server, prefix string, taken map[string]V) string {
 			return id
 		}
 	}
+}
+
+// lookupRegion returns the state of region, or an empty one that must not be
+// written to when the server holds nothing there. The caller holds s.mu.
+func (s *Server) lookupRegion(region string) *regionState {
+	if rs, ok := s.regions[region]; ok {
+		return rs
+	}
+	return &regionState{}
 }
 
 // region returns the state of region, creating it. The caller holds s.mu.

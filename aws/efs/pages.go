@@ -22,22 +22,29 @@ func pageSize(q url.Values, name string) (int, *apiError) {
 	return min(n, maxPage), nil
 }
 
-// page returns up to limit of items, which are sorted by key, from the one
-// token names, and the token of the next page, "" after the last. A token is
-// the key of the first item of its page, so a page starts in the right place
-// whatever was added or removed since the token was made.
-func page[T any](items []T, key func(T) string, name, token string, limit int) ([]T, string, *apiError) {
-	start := 0
-	if token != "" {
-		k, err := base64.RawURLEncoding.DecodeString(token)
-		if err != nil || len(k) == 0 {
-			return nil, "", badRequest("Invalid %s: %s", name, token)
-		}
-		start, _ = slices.BinarySearchFunc(items, string(k), func(item T, k string) int { return strings.Compare(key(item), k) })
+// pageStart reads the page token in the query parameter name: the key of
+// the first item of its page, so a page starts in the right place whatever
+// was added or removed since the token was made. It is "" for the first page.
+func pageStart(q url.Values, name string) (string, *apiError) {
+	token := q.Get(name)
+	if token == "" {
+		return "", nil
 	}
-	end := min(start+limit, len(items))
+	k, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(k) == 0 {
+		return "", badRequest("Invalid %s: %s", name, token)
+	}
+	return string(k), nil
+}
+
+// page returns up to limit of items, which are sorted by key, from the
+// first whose key is at least start, and the token of the next page, ""
+// after the last.
+func page[T any](items []T, key func(T) string, start string, limit int) ([]T, string) {
+	from, _ := slices.BinarySearchFunc(items, start, func(item T, k string) int { return strings.Compare(key(item), k) })
+	end := min(from+limit, len(items))
 	if end == len(items) {
-		return items[start:end], "", nil
+		return items[from:end], ""
 	}
-	return items[start:end], base64.RawURLEncoding.EncodeToString([]byte(key(items[end]))), nil
+	return items[from:end], base64.RawURLEncoding.EncodeToString([]byte(key(items[end])))
 }

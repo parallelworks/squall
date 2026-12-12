@@ -100,7 +100,7 @@ func (s *Server) renderMountTarget(mt *MountTarget) mountTargetJSON {
 func (s *Server) createMountTargetTarget(c *call) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c.newID = unusedID(s, "fsmt", s.region(c.region).mountTargets)
+	c.newID = unusedID(s, "fsmt", s.lookupRegion(c.region).mountTargets)
 	return c.region + "/" + c.newID
 }
 
@@ -133,9 +133,10 @@ func (s *Server) createMountTarget(c *call) (int, any, *apiError) {
 	case len(in.SecurityGroups) > maxSecurityGroups:
 		return 0, nil, securityGroupLimit()
 	}
+	found := s.lookupSubnet(c.region, *in.SubnetID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	fs, err := s.lookupFileSystem(rs, c.region, *in.FileSystemID)
 	if err != nil {
 		return 0, nil, err
@@ -153,7 +154,7 @@ func (s *Server) createMountTarget(c *call) (int, any, *apiError) {
 	if _, taken := rs.mountTargets[mt.MountTargetID]; mt.MountTargetID == "" || taken {
 		mt.MountTargetID = unusedID(s, "fsmt", rs.mountTargets)
 	}
-	if err := s.place(rs, mt); err != nil {
+	if err := s.place(rs, mt, found); err != nil {
 		return 0, nil, err
 	}
 	rs.mountTargets[mt.MountTargetID] = mt
@@ -164,30 +165,66 @@ func securityGroupLimit() *apiError {
 	return clientError(http.StatusBadRequest, "SecurityGroupLimitExceeded", "A mount target takes at most %d security groups", maxSecurityGroups)
 }
 
-// subnet returns the subnet with id in region. The caller holds s.mu.
-func (s *Server) subnet(rs *regionState, region, id string) (Subnet, bool) {
-	if sub, ok := rs.subnets[id]; ok {
-		return sub, true
+// checkSubnet checks that sub is one mount targets can be created in, and
+// masks its CIDR block.
+func checkSubnet(sub *Subnet) error {
+	if sub.SubnetID == "" || sub.VPCID == "" || sub.AvailabilityZone == "" {
+		return fmt.Errorf("a subnet needs an ID, a VPC ID and an availability zone: %+v", *sub)
 	}
+	block, err := netip.ParsePrefix(sub.CIDRBlock)
+	if err != nil || !block.Addr().Is4() {
+		return fmt.Errorf("subnet %s needs an IPv4 CIDR block, not %q", sub.SubnetID, sub.CIDRBlock)
+	}
+	sub.CIDRBlock = block.Masked().String()
+	return nil
+}
+
+// foundSubnet is what WithSubnetLookup returned for a subnet.
+type foundSubnet struct {
+	sub Subnet
+	ok  bool
+	// err is why the subnet it returned is not one mount targets can use.
+	err error
+}
+
+// lookupSubnet asks WithSubnetLookup for the subnet with id in region. The
+// caller does not hold s.mu, so the lookup may call other stand-ins.
+func (s *Server) lookupSubnet(region, id string) foundSubnet {
 	if s.subnets == nil {
-		return Subnet{}, false
+		return foundSubnet{}
 	}
-	return s.subnets(region, id)
+	sub, ok := s.subnets(region, id)
+	if !ok {
+		return foundSubnet{}
+	}
+	sub.SubnetID = id
+	return foundSubnet{sub: sub, ok: true, err: checkSubnet(&sub)}
+}
+
+// subnet returns the subnet with id: the one PutSubnet added, or else the
+// one the lookup found. The caller holds s.mu.
+func (rs *regionState) subnet(id string, found foundSubnet) (Subnet, *apiError) {
+	if sub, ok := rs.subnets[id]; ok {
+		return sub, nil
+	}
+	if !found.ok {
+		return Subnet{}, subnetNotFound(id)
+	}
+	if found.err != nil {
+		return Subnet{}, badRequest("squall: the subnet lookup returned a subnet mount targets cannot use: %v", found.err)
+	}
+	return found.sub, nil
 }
 
 // place puts mt in its subnet, taking the subnet's VPC and zone and an
 // address in it, as long as its file system has no mount target in the zone
 // or in another VPC. The caller holds s.mu.
-func (s *Server) place(rs *regionState, mt *MountTarget) *apiError {
-	sub, ok := s.subnet(rs, mt.Region, mt.SubnetID)
-	if !ok {
-		return subnetNotFound(mt.SubnetID)
+func (s *Server) place(rs *regionState, mt *MountTarget, found foundSubnet) *apiError {
+	sub, err := rs.subnet(mt.SubnetID, found)
+	if err != nil {
+		return err
 	}
-	block, err := netip.ParsePrefix(sub.CIDRBlock)
-	if err != nil || !block.Addr().Is4() {
-		return badRequest("squall: subnet %s has no IPv4 CIDR block: %q", sub.SubnetID, sub.CIDRBlock)
-	}
-	block = block.Masked()
+	block := netip.MustParsePrefix(sub.CIDRBlock)
 	taken := map[netip.Addr]bool{}
 	for _, other := range rs.mountTargets {
 		if other.FileSystemID == mt.FileSystemID && other.MountTargetID != mt.MountTargetID {
@@ -270,9 +307,13 @@ func (s *Server) describeMountTargets(c *call) (int, any, *apiError) {
 	if named != 1 {
 		return 0, nil, badRequest("DescribeMountTargets takes exactly one of FileSystemId, MountTargetId and AccessPointId")
 	}
+	start, err := pageStart(c.query, "Marker")
+	if err != nil {
+		return 0, nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	var matched []*MountTarget
 	switch {
 	case c.query.Has("AccessPointId"):
@@ -296,10 +337,7 @@ func (s *Server) describeMountTargets(c *call) (int, any, *apiError) {
 		}
 		slices.SortFunc(matched, func(a, b *MountTarget) int { return strings.Compare(a.MountTargetID, b.MountTargetID) })
 	}
-	got, next, err := page(matched, func(mt *MountTarget) string { return mt.MountTargetID }, "Marker", c.query.Get("Marker"), limit)
-	if err != nil {
-		return 0, nil, err
-	}
+	got, next := page(matched, func(mt *MountTarget) string { return mt.MountTargetID }, start, limit)
 	out := describeMountTargetsOutput{Marker: c.query.Get("Marker"), MountTargets: []mountTargetJSON{}, NextMarker: next}
 	for _, mt := range got {
 		out.MountTargets = append(out.MountTargets, s.renderMountTarget(mt))
@@ -310,7 +348,7 @@ func (s *Server) describeMountTargets(c *call) (int, any, *apiError) {
 func (s *Server) deleteMountTarget(c *call) (int, any, *apiError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	mt, ok := s.region(c.region).mountTargets[c.id]
+	mt, ok := s.lookupRegion(c.region).mountTargets[c.id]
 	if !ok {
 		return 0, nil, mountTargetNotFound(c.id)
 	}
@@ -354,14 +392,9 @@ func (rs *regionState) settleMountTarget(mt *MountTarget) bool {
 // PutSubnet adds sub to region, or replaces the subnet with its ID, for
 // mount targets to be created in.
 func (s *Server) PutSubnet(region string, sub Subnet) error {
-	if sub.SubnetID == "" || sub.VPCID == "" || sub.AvailabilityZone == "" {
-		return fmt.Errorf("efs: a subnet needs an ID, a VPC ID and an availability zone: %+v", sub)
+	if err := checkSubnet(&sub); err != nil {
+		return fmt.Errorf("efs: %w", err)
 	}
-	block, err := netip.ParsePrefix(sub.CIDRBlock)
-	if err != nil || !block.Addr().Is4() {
-		return fmt.Errorf("efs: subnet %s needs an IPv4 CIDR block, not %q", sub.SubnetID, sub.CIDRBlock)
-	}
-	sub.CIDRBlock = block.Masked().String()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.region(region).subnets[sub.SubnetID] = sub
@@ -391,9 +424,10 @@ func (s *Server) PutMountTarget(region string, mt MountTarget) (MountTarget, err
 	if len(mt.SecurityGroups) > maxSecurityGroups {
 		return MountTarget{}, fmt.Errorf("efs: %s", securityGroupLimit().Message)
 	}
+	found := s.lookupSubnet(region, mt.SubnetID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(region)
+	rs := s.lookupRegion(region)
 	fs, ok := rs.fileSystems[mt.FileSystemID]
 	if !ok {
 		return MountTarget{}, fmt.Errorf("efs: file system %s does not exist in %s", mt.FileSystemID, region)
@@ -408,7 +442,7 @@ func (s *Server) PutMountTarget(region string, mt MountTarget) (MountTarget, err
 		return MountTarget{}, fmt.Errorf("efs: mount target %s already exists in %s", mt.MountTargetID, region)
 	}
 	stored := &mt
-	if err := s.place(rs, stored); err != nil {
+	if err := s.place(rs, stored, found); err != nil {
 		return MountTarget{}, fmt.Errorf("efs: %s: %s", err.Code, err.Message)
 	}
 	rs.mountTargets[stored.MountTargetID] = stored
@@ -433,7 +467,7 @@ func (s *Server) MountTargets() []MountTarget {
 func (s *Server) LookupMountTarget(region, id string) (MountTarget, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	mt, ok := s.region(region).mountTargets[id]
+	mt, ok := s.lookupRegion(region).mountTargets[id]
 	if !ok {
 		return MountTarget{}, false
 	}

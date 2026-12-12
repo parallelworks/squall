@@ -259,20 +259,107 @@ func TestPutAndLookup(t *testing.T) {
 }
 
 func TestSubnetLookup(t *testing.T) {
-	s := efs.New(efs.WithSubnetLookup(func(region, id string) (efs.Subnet, bool) {
-		return efs.Subnet{SubnetID: id, VPCID: "vpc-" + region, CIDRBlock: "10.1.0.0/24", AvailabilityZone: region + "c", AvailabilityZoneID: "use1-az3"}, id == "subnet-c"
+	var s *efs.Server
+	s = efs.New(efs.WithSubnetLookup(func(region, id string) (efs.Subnet, bool) {
+		// The server would deadlock here if it held its lock while asking.
+		s.LookupFileSystem(region, "fs-0123456789abcdef0")
+		switch id {
+		case "subnet-c":
+			return efs.Subnet{VPCID: "vpc-" + region, CIDRBlock: "10.1.0.0/24", AvailabilityZone: region + "c", AvailabilityZoneID: "use1-az3"}, true
+		case "subnet-bad":
+			return efs.Subnet{VPCID: "vpc-1", CIDRBlock: "10.2.0.0/24"}, true
+		}
+		return efs.Subnet{}, false
 	}))
-	fs, err := s.PutFileSystem(region, efs.FileSystem{})
-	if err != nil {
-		t.Fatal(err)
+	var ids []string
+	for range 4 {
+		fs, err := s.PutFileSystem(region, efs.FileSystem{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, fs.FileSystemID)
 	}
-	code, typ, body := do(t, s, http.MethodPost, "/2015-02-01/mount-targets", `{"FileSystemId": "`+fs.FileSystemID+`", "SubnetId": "subnet-c", "IpAddress": "10.1.0.200"}`)
+	mountTarget := func(fsID, subnet, ip string) (int, string, string) {
+		body := `{"FileSystemId": "` + fsID + `", "SubnetId": "` + subnet + `"`
+		if ip != "" {
+			body += `, "IpAddress": "` + ip + `"`
+		}
+		return do(t, s, http.MethodPost, "/2015-02-01/mount-targets", body+"}")
+	}
+
+	code, typ, body := mountTarget(ids[0], "subnet-c", "10.1.0.200")
 	if code != http.StatusOK {
 		t.Fatalf("create = %d %s %s", code, typ, body)
 	}
-	for _, want := range []string{`"VpcId":"vpc-us-east-1"`, `"AvailabilityZoneName":"us-east-1c"`, `"AvailabilityZoneId":"use1-az3"`, `"IpAddress":"10.1.0.200"`, `"LifeCycleState":"creating"`} {
+	for _, want := range []string{`"SubnetId":"subnet-c"`, `"VpcId":"vpc-us-east-1"`, `"AvailabilityZoneName":"us-east-1c"`, `"AvailabilityZoneId":"use1-az3"`, `"IpAddress":"10.1.0.200"`, `"LifeCycleState":"creating"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("create = %s, want %s", body, want)
 		}
+	}
+	for i, want := range []string{"10.1.0.4", "10.1.0.5"} {
+		if code, typ, body := mountTarget(ids[i+1], "subnet-c", ""); code != http.StatusOK || !strings.Contains(body, `"IpAddress":"`+want+`"`) {
+			t.Fatalf("create %d = %d %s %s, want address %s", i+2, code, typ, body, want)
+		}
+	}
+	for _, tc := range []struct {
+		subnet, ip string
+		status     int
+		code       string
+	}{
+		{"subnet-c", "10.1.0.200", http.StatusConflict, "IpAddressInUse"},
+		{"subnet-bad", "", http.StatusBadRequest, "BadRequest"},
+		{"subnet-z", "", http.StatusBadRequest, "SubnetNotFound"},
+	} {
+		if code, typ, body := mountTarget(ids[3], tc.subnet, tc.ip); code != tc.status || typ != tc.code {
+			t.Errorf("create in %s = %d %s %s, want %d %s", tc.subnet, code, typ, body, tc.status, tc.code)
+		}
+	}
+	if _, err := s.PutMountTarget(region, efs.MountTarget{FileSystemID: ids[3], SubnetID: "subnet-bad"}); err == nil {
+		t.Error("PutMountTarget took a subnet the lookup returned without a zone")
+	}
+}
+
+func TestAHeldTokenIsCheckedFirst(t *testing.T) {
+	s := efs.New()
+	id := create(t, s, "token-1")
+	for _, body := range []string{
+		`{"CreationToken": "token-1", "AvailabilityZoneName": "us-east-1a"}`,
+		`{"CreationToken": "token-1", "ThroughputMode": "provisioned"}`,
+		`{"CreationToken": "token-1", "Tags": [{"Key": "aws:reserved", "Value": "v"}]}`,
+	} {
+		code, typ, out := do(t, s, http.MethodPost, "/2015-02-01/file-systems", body)
+		if code != http.StatusConflict || typ != "FileSystemAlreadyExists" || !strings.Contains(out, `"FileSystemId":"`+id+`"`) {
+			t.Errorf("create %s = %d %s %s, want FileSystemAlreadyExists naming %s", body, code, typ, out, id)
+		}
+	}
+}
+
+func TestRefusedDescribesSettleNothing(t *testing.T) {
+	s := efs.New()
+	if err := s.PutSubnet(region, efs.Subnet{SubnetID: "subnet-a", VPCID: "vpc-1", CIDRBlock: "10.0.0.0/24", AvailabilityZone: "us-east-1a"}); err != nil {
+		t.Fatal(err)
+	}
+	id := create(t, s, "token-1")
+	for _, target := range []string{"/2015-02-01/file-systems?Marker=!", "/2015-02-01/file-systems?FileSystemId=" + id + "&Marker=!"} {
+		if code, typ, body := do(t, s, http.MethodGet, target, ""); code != http.StatusBadRequest || typ != "BadRequest" {
+			t.Fatalf("GET %s = %d %s %s", target, code, typ, body)
+		}
+	}
+	if fs, _ := s.LookupFileSystem(region, id); fs.LifeCycleState != "creating" {
+		t.Fatalf("after refused describes the file system is %s, want creating", fs.LifeCycleState)
+	}
+	s.Settle()
+	mt, err := s.PutMountTarget(region, efs.MountTarget{FileSystemID: id, SubnetID: "subnet-a", LifeCycleState: "creating"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, typ, body := do(t, s, http.MethodGet, "/2015-02-01/mount-targets?FileSystemId="+id+"&Marker=!", ""); code != http.StatusBadRequest {
+		t.Fatalf("describe mount targets = %d %s %s", code, typ, body)
+	}
+	if got, _ := s.LookupMountTarget(region, mt.MountTargetID); got.LifeCycleState != "creating" {
+		t.Fatalf("after a refused describe the mount target is %s, want creating", got.LifeCycleState)
+	}
+	if _, _, body := do(t, s, http.MethodGet, "/2015-02-01/mount-targets?MountTargetId="+mt.MountTargetID, ""); state(t, body) != "available" {
+		t.Fatalf("describe = %s, want available", body)
 	}
 }

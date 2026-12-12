@@ -98,7 +98,7 @@ func (s *Server) tagResource(c *call) (int, any, *apiError) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fs, err := s.taggedFileSystem(s.region(c.region), c.region, c.id)
+	fs, err := s.taggedFileSystem(s.lookupRegion(c.region), c.region, c.id)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -123,7 +123,7 @@ func (s *Server) untagResource(c *call) (int, any, *apiError) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fs, err := s.taggedFileSystem(s.region(c.region), c.region, c.id)
+	fs, err := s.taggedFileSystem(s.lookupRegion(c.region), c.region, c.id)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -141,16 +141,17 @@ func (s *Server) listTagsForResource(c *call) (int, any, *apiError) {
 	if err != nil {
 		return 0, nil, err
 	}
+	start, err := pageStart(c.query, "NextToken")
+	if err != nil {
+		return 0, nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fs, err := s.taggedFileSystem(s.region(c.region), c.region, c.id)
+	fs, err := s.taggedFileSystem(s.lookupRegion(c.region), c.region, c.id)
 	if err != nil {
 		return 0, nil, err
 	}
-	keys, next, err := page(slices.Sorted(maps.Keys(fs.Tags)), func(k string) string { return k }, "NextToken", c.query.Get("NextToken"), limit)
-	if err != nil {
-		return 0, nil, err
-	}
+	keys, next := page(slices.Sorted(maps.Keys(fs.Tags)), func(k string) string { return k }, start, limit)
 	out := listTagsOutput{Tags: []tagJSON{}, NextToken: next}
 	for _, k := range keys {
 		out.Tags = append(out.Tags, tagJSON{k, fs.Tags[k]})
