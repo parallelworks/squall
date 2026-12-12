@@ -39,7 +39,8 @@ type operation struct {
 	BulkInsert          *bulkInsertMetadata `json:"instancesBulkInsertOperationMetadata,omitzero"`
 
 	requestID string
-	// wait is how many more reads see the operation in progress.
+	// wait is how many more reads see the operation in progress; when
+	// negative, reads never finish it.
 	wait int
 	// complete applies the call's effect; it is nil once the operation is done.
 	complete func()
@@ -186,7 +187,7 @@ func (s *Server) finish(op *operation) {
 // observe counts one read of op while it is in progress, and finishes it once
 // the reads [WithSettleAfter] sets are spent. The caller holds s.mu.
 func (s *Server) observe(op *operation) {
-	if op == nil || op.complete == nil || s.settleAfter < 0 {
+	if op == nil || op.complete == nil || s.settleAfter < 0 || op.wait < 0 {
 		return
 	}
 	if op.wait == 0 {
@@ -203,6 +204,15 @@ func (s *Server) observe(op *operation) {
 			op.progress()
 		}
 	}
+}
+
+// untilSettle returns a change in progress that no read finishes: only
+// [Server.Settle], or a change that must wait for it. It is never listed.
+// The caller holds s.mu.
+func (s *Server) untilSettle(complete func()) *operation {
+	op := &operation{complete: complete, wait: -1}
+	s.pending[op] = struct{}{}
+	return op
 }
 
 // observer returns a function that observes each operation once, for a call
@@ -247,7 +257,8 @@ func (s *Server) waitOperation(r *http.Request, _ *apiError) (any, *apiError) {
 }
 
 // Settle finishes every operation in progress, with the effects finishing
-// has, such as an instance reaching RUNNING or a deleted one going away.
+// has, such as an instance reaching RUNNING, an address RESERVED or a
+// deleted one going away.
 func (s *Server) Settle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
