@@ -259,6 +259,18 @@ func TestMultiCardLaunchErrors(t *testing.T) {
 			in.NetworkInterfaces[0].AssociatePublicIpAddress = aws.Bool(true)
 			return in
 		}(), "InvalidParameterCombination"},
+		{"two secondaries asking for one address", withAddresses(launchWith(image, fourCards,
+			nic(0, 0, sub, "efa"), nic(1, 0, sub, ""), nic(2, 0, sub, "")), "", "10.0.0.20", "10.0.0.20"), "InvalidIPAddress.InUse"},
+		{"a secondary asking for the primary's address", withAddresses(launchWith(image, fourCards,
+			nic(0, 0, sub, "efa"), nic(1, 0, sub, "")), "10.0.0.30", "10.0.0.30"), "InvalidIPAddress.InUse"},
+		{"a malformed secondary address", withAddresses(launchWith(image, fourCards,
+			nic(0, 0, sub, "efa"), nic(1, 0, sub, "")), "", "10.0.0.x"), "InvalidParameterValue"},
+		{"an IPv6 secondary address", withAddresses(launchWith(image, fourCards,
+			nic(0, 0, sub, "efa"), nic(1, 0, sub, "")), "", "fd00::5"), "InvalidParameterValue"},
+		{"a secondary address outside its subnet", withAddresses(launchWith(image, fourCards,
+			nic(0, 0, sub, "efa"), nic(1, 0, sub, "")), "", "10.0.1.20"), "InvalidParameterValue"},
+		{"a malformed primary address", withAddresses(launchWith(image, fourCards,
+			nic(0, 0, sub, "efa"), nic(1, 0, sub, "")), "10.0.0.x"), "InvalidParameterValue"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := c.RunInstances(t.Context(), tc.in)
@@ -269,6 +281,104 @@ func TestMultiCardLaunchErrors(t *testing.T) {
 			if got := s.NetworkInterfaces(); len(got) != 0 {
 				t.Fatalf("a failed launch left interfaces %+v", got)
 			}
+			wantAllAddressesFree(t, c, sub, "10.0.0.4", "10.0.0.20", "10.0.0.30")
 		})
+	}
+
+	in := withAddresses(launchWith(image, fourCards, nic(0, 0, sub, "efa"), nic(1, 0, sub, "")), "", "10.0.0.4")
+	inst := run(t, c, in)[0]
+	got := map[int32]string{}
+	for _, ni := range inst.NetworkInterfaces {
+		got[aws.ToInt32(ni.Attachment.NetworkCardIndex)] = aws.ToString(ni.PrivateIpAddress)
+	}
+	if got[1] != "10.0.0.4" || got[0] == "" || got[0] == "10.0.0.4" {
+		t.Fatalf("addresses by card = %v, want card 1 to have the 10.0.0.4 it asked for and the primary another", got)
+	}
+	if _, err := c.TerminateInstances(t.Context(), &awsec2.TerminateInstancesInput{InstanceIds: ids([]types.Instance{inst})}); err != nil {
+		t.Fatal(err)
+	}
+	s.Settle()
+	wantAllAddressesFree(t, c, sub, "10.0.0.4", got[0])
+}
+
+// withAddresses sets the private IP addresses of in's interfaces, in order,
+// leaving an interface whose address is empty to take the next free one.
+func withAddresses(in *awsec2.RunInstancesInput, addresses ...string) *awsec2.RunInstancesInput {
+	for i, a := range addresses {
+		if a != "" {
+			in.NetworkInterfaces[i].PrivateIpAddress = aws.String(a)
+		}
+	}
+	return in
+}
+
+// wantAllAddressesFree checks that no interface holds an address of the
+// subnet and that each address can be taken.
+func wantAllAddressesFree(t *testing.T, c *awsec2.Client, subnet string, addresses ...string) {
+	t.Helper()
+	if got := describeSubnets(t, c, filter("subnet-id", subnet)); aws.ToInt32(got[0].AvailableIpAddressCount) != 251 {
+		t.Fatalf("free addresses in %s = %d, want all 251", subnet, aws.ToInt32(got[0].AvailableIpAddressCount))
+	}
+	for _, a := range addresses {
+		out, err := c.CreateNetworkInterface(t.Context(), &awsec2.CreateNetworkInterfaceInput{SubnetId: aws.String(subnet), PrivateIpAddress: aws.String(a)})
+		if err != nil {
+			t.Fatalf("take %s: %v", a, err)
+		}
+		if _, err := c.DeleteNetworkInterface(t.Context(), &awsec2.DeleteNetworkInterfaceInput{NetworkInterfaceId: out.NetworkInterface.NetworkInterfaceId}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestChangingTheTypeChecksNetworkCards(t *testing.T) {
+	s := ec2.New()
+	putNetworkTypes(t, s)
+	if err := s.PutInstanceType(ec2.InstanceType{
+		InstanceType: "e4.large", VCPUs: 8, MemoryMiB: 32768, EFASupported: true,
+		NetworkCards: slices.Repeat([]ec2.NetworkCard{{MaximumNetworkInterfaces: 2}}, 4),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c := newClient(t, s)
+	image := putImage(t, s, ec2.Image{})
+	stopped := func(in *awsec2.RunInstancesInput) string {
+		t.Helper()
+		id := aws.ToString(run(t, c, in)[0].InstanceId)
+		s.Settle()
+		if _, err := c.StopInstances(t.Context(), &awsec2.StopInstancesInput{InstanceIds: []string{id}}); err != nil {
+			t.Fatal(err)
+		}
+		s.Settle()
+		return id
+	}
+	change := func(id string, to types.InstanceType) error {
+		_, err := c.ModifyInstanceAttribute(t.Context(), &awsec2.ModifyInstanceAttributeInput{
+			InstanceId: aws.String(id), InstanceType: &types.AttributeValue{Value: aws.String(string(to))},
+		})
+		return err
+	}
+	efa := stopped(launchWith(image, fourCards, nic(0, 0, subnet, "efa"), nic(1, 0, subnet, "efa-only")))
+	twoOnOneCard := stopped(launchWith(image, fourCards, nic(0, 0, subnet, ""), nic(0, 1, subnet, "")))
+
+	for _, tc := range []struct {
+		name string
+		id   string
+		to   types.InstanceType
+		code string
+	}{
+		{"a type without the instance's second card", efa, types.InstanceTypeT3Micro, "InvalidParameterValue"},
+		{"a type without EFA", efa, plainTwo, "InvalidParameterCombination"},
+		{"a type that takes fewer EFA interfaces", efa, twoCards, "InvalidParameterCombination"},
+		{"a type whose card takes fewer interfaces", twoOnOneCard, plainTwo, "AttachmentLimitExceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantCode(t, "change the type", change(tc.id, tc.to), tc.code)
+			if got := describeInstance(t, c, tc.id); got.InstanceType != fourCards {
+				t.Errorf("type after a refused change = %s", got.InstanceType)
+			}
+		})
+	}
+	if err := change(efa, "e4.large"); err != nil {
+		t.Errorf("change to a type that fits the interfaces: %v", err)
 	}
 }

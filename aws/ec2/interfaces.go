@@ -567,18 +567,23 @@ var ErrNotFound = errors.New("ec2: resource not found")
 // AttachNetworkInterface attaches the interface with id in region to
 // instanceID, as attaching it to an instance would: its status becomes
 // "in-use", or "attaching" while [WithSettleAfter] holds the attachment, so
-// it cannot be deleted until [Server.DetachNetworkInterface].
+// it cannot be deleted until [Server.DetachNetworkInterface]. An instance the
+// server holds lists the interface, and releases it when it terminates.
 func (s *Server) AttachNetworkInterface(region, id, instanceID string) error {
 	if instanceID == "" {
 		return errors.New("ec2: attaching a network interface needs an instance ID")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ni, ok := s.lookupRegion(region).interfaces[id]
+	rs := s.lookupRegion(region)
+	ni, ok := rs.interfaces[id]
 	if !ok {
 		return fmt.Errorf("network interface %s in %s: %w", id, region, ErrNotFound)
 	}
 	s.attach(ni, instanceID)
+	if inst, ok := rs.instances[instanceID]; ok && !slices.Contains(inst.NetworkInterfaceIDs, id) {
+		inst.NetworkInterfaceIDs = append(inst.NetworkInterfaceIDs, id)
+	}
 	return nil
 }
 

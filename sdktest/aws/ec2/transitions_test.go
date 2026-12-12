@@ -354,3 +354,25 @@ func TestSeededPlacementGroupStates(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachedInterfaceJoinsTheInstance(t *testing.T) {
+	s := ec2.New()
+	c := newClient(t, s)
+	id := aws.ToString(run(t, c, runInput(putImage(t, s, ec2.Image{})))[0].InstanceId)
+	extra := aws.ToString(createInterface(t, c).NetworkInterfaceId)
+	if err := s.AttachNetworkInterface(region, extra, id); err != nil {
+		t.Fatal(err)
+	}
+	inst := describeInstance(t, c, id)
+	if len(inst.NetworkInterfaces) != 2 || aws.ToString(inst.NetworkInterfaces[1].NetworkInterfaceId) != extra {
+		t.Fatalf("instance interfaces = %+v, want the primary and %s", inst.NetworkInterfaces, extra)
+	}
+	if _, err := c.TerminateInstances(t.Context(), &awsec2.TerminateInstancesInput{InstanceIds: []string{id}}); err != nil {
+		t.Fatal(err)
+	}
+	s.Settle()
+	wantInterface(t, describeInterface(t, c, extra), types.NetworkInterfaceStatusAvailable, "")
+	if _, err := c.DeleteNetworkInterface(t.Context(), &awsec2.DeleteNetworkInterfaceInput{NetworkInterfaceId: aws.String(extra)}); err != nil {
+		t.Errorf("delete the interface the terminated instance released: %v", err)
+	}
+}

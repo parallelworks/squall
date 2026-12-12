@@ -52,8 +52,9 @@ type Instance struct {
 	NetworkInterfaceID string
 	SubnetID           string
 	PrivateIPAddress   string
-	// NetworkInterfaceIDs are every interface the instance launched with, the
-	// primary first, until the instance is terminated.
+	// NetworkInterfaceIDs are every interface attached to the instance, the
+	// primary first, then the others it launched with and any
+	// [Server.AttachNetworkInterface] attached, until it is terminated.
 	NetworkInterfaceIDs []string
 	// PublicIPAddress is the public IP address EC2 assigned the instance at
 	// launch. It is released while the instance is stopped or has an Elastic
@@ -822,6 +823,8 @@ func (s *Server) runInstances(c *call) (response, *apiError) {
 	now := time.Now()
 	zone := l.zone
 	run := runRecord{reservationID: reservation}
+	undo := &launchUndo{}
+	primaryID, secondaryIDs := s.reserveAddresses(rs, c.region, l, ni, undo)
 	for i := range l.count {
 		id := c.id
 		if i > 0 || id == "" {
@@ -830,29 +833,32 @@ func (s *Server) runInstances(c *call) (response, *apiError) {
 		attached := ni
 		if attached == nil {
 			created, err := s.storeInterface(c.region, NetworkInterface{
-				SubnetID: l.subnet, AvailabilityZone: zone, Description: l.desc, PrivateIPAddress: l.privateIP,
-				SecurityGroupIDs: l.groups, Tags: maps.Clone(l.tags["network-interface"]), InstanceID: id,
-				InterfaceType: l.interfaceType,
+				NetworkInterfaceID: primaryID, SubnetID: l.subnet, AvailabilityZone: zone, Description: l.desc,
+				PrivateIPAddress: l.privateIP, SecurityGroupIDs: l.groups, Tags: maps.Clone(l.tags["network-interface"]),
+				InstanceID: id, InterfaceType: l.interfaceType,
 			})
 			if err != nil {
-				return nil, err
+				return nil, s.undoLaunch(rs, undo, err)
 			}
+			undo.interfaces = append(undo.interfaces, created.NetworkInterfaceID)
 			attached = created
 			s.attaching(attached)
 		} else {
 			s.attach(attached, id)
+			undo.attached = attached
 		}
 		attached.DeleteOnTermination = l.deleteInterface
 		interfaceIDs := []string{attached.NetworkInterfaceID}
-		for _, li := range l.secondary {
+		for j, li := range l.secondary {
 			created, err := s.storeInterface(c.region, NetworkInterface{
-				SubnetID: li.subnet, AvailabilityZone: zone, Description: li.desc, PrivateIPAddress: li.privateIP,
-				SecurityGroupIDs: li.groups, Tags: maps.Clone(l.tags["network-interface"]), InstanceID: id,
-				InterfaceType: li.interfaceType, DeviceIndex: li.device, NetworkCardIndex: li.card,
+				NetworkInterfaceID: secondaryIDs[j], SubnetID: li.subnet, AvailabilityZone: zone, Description: li.desc,
+				PrivateIPAddress: li.privateIP, SecurityGroupIDs: li.groups, Tags: maps.Clone(l.tags["network-interface"]),
+				InstanceID: id, InterfaceType: li.interfaceType, DeviceIndex: li.device, NetworkCardIndex: li.card,
 			})
 			if err != nil {
-				return nil, err
+				return nil, s.undoLaunch(rs, undo, err)
 			}
+			undo.interfaces = append(undo.interfaces, created.NetworkInterfaceID)
 			s.attaching(created)
 			created.DeleteOnTermination = li.deleteOnTermination
 			interfaceIDs = append(interfaceIDs, created.NetworkInterfaceID)
@@ -861,6 +867,7 @@ func (s *Server) runInstances(c *call) (response, *apiError) {
 			vol := s.newVolume(rs, "", c.region, zone, m, l.tags["volume"], now)
 			vol.State, vol.InstanceID, vol.Device, vol.AttachmentState = statusInUse, id, m.DeviceName, attachmentAttached
 			vol.DeleteOnTermination, vol.AttachTime = m.DeleteOnTermination, now
+			undo.volumes = append(undo.volumes, vol.VolumeID)
 		}
 		inst := &Instance{
 			Region: c.region, InstanceID: id, ReservationID: reservation, ImageID: image.ImageID,
@@ -874,6 +881,7 @@ func (s *Server) runInstances(c *call) (response, *apiError) {
 		}
 		s.transition(inst, statePending)
 		rs.instances[id] = inst
+		undo.instances = append(undo.instances, id)
 		s.assignPublicIP(rs, inst)
 		run.instanceIDs = append(run.instanceIDs, id)
 	}
@@ -884,6 +892,66 @@ func (s *Server) runInstances(c *call) (response, *apiError) {
 		resp.Instances = append(resp.Instances, v.instanceXML(rs.instances[id]))
 	}
 	return resp, nil
+}
+
+// launchUndo is what a launch has changed so far: what it created, the
+// addresses it reserved and the existing interface it attached.
+type launchUndo struct {
+	interfaces, volumes, instances, reserved []string
+	attached                                 *NetworkInterface
+}
+
+// reserveAddresses holds the private IP addresses l asks for, under the IDs
+// of the interfaces that will take them, so an interface that takes the next
+// free address cannot take one another interface of the launch asked for.
+// It returns the primary interface's ID and the secondary interfaces' IDs
+// by index, each empty for an interface that asks for no address. The caller
+// holds s.mu.
+func (s *Server) reserveAddresses(rs *regionState, region string, l *launch, ni *NetworkInterface, undo *launchUndo) (string, map[int]string) {
+	reserve := func(subnet, ip string) string {
+		id := unusedID(s, "eni", rs.interfaces)
+		key := privateKey(region, subnet, ip)
+		s.privateIPs[key] = id
+		undo.reserved = append(undo.reserved, key)
+		return id
+	}
+	var primary string
+	if ni == nil && l.privateIP != "" {
+		primary = reserve(l.subnet, l.privateIP)
+	}
+	secondary := map[int]string{}
+	for j, li := range l.secondary {
+		if li.privateIP != "" {
+			secondary[j] = reserve(li.subnet, li.privateIP)
+		}
+	}
+	return primary, secondary
+}
+
+// undoLaunch reverts what a launch that failed with err changed, so it
+// leaves nothing behind, and returns err. The caller holds s.mu.
+func (s *Server) undoLaunch(rs *regionState, undo *launchUndo, err *apiError) *apiError {
+	for _, id := range undo.instances {
+		if inst, ok := rs.instances[id]; ok {
+			s.releasePublicIP(inst)
+			delete(rs.instances, id)
+		}
+	}
+	for _, id := range undo.volumes {
+		delete(rs.volumes, id)
+	}
+	for _, id := range undo.interfaces {
+		if ni, ok := rs.interfaces[id]; ok {
+			s.removeInterface(rs, ni)
+		}
+	}
+	if undo.attached != nil {
+		undo.attached.release()
+	}
+	for _, key := range undo.reserved {
+		delete(s.privateIPs, key)
+	}
+	return err
 }
 
 // checkLaunch checks everything a launch could fail on before it changes
@@ -942,11 +1010,6 @@ func (s *Server) checkLaunch(rs *regionState, region string, l *launch) (*Image,
 	case len(l.groupNames) > 0:
 		return nil, nil, nil, clientError("InvalidParameterCombination", "The parameter groupName cannot be used with the parameter subnet")
 	}
-	if ni == nil && l.privateIP != "" {
-		if _, taken := s.privateIPs[privateKey(region, l.subnet, l.privateIP)]; taken {
-			return nil, nil, nil, clientError("InvalidIPAddress.InUse", "Address %s is in use.", l.privateIP)
-		}
-	}
 	if len(l.groupNames) > 0 {
 		named, err := rs.groupsNamed(l.groupNames)
 		if err != nil {
@@ -962,9 +1025,6 @@ func (s *Server) checkLaunch(rs *regionState, region string, l *launch) (*Image,
 	if sub, ok := rs.subnets[l.subnet]; ok && ni == nil {
 		if l.zone != "" && l.zone != sub.AvailabilityZone {
 			return nil, nil, nil, invalidValue("The subnet '%s' is in %s, not %s.", sub.SubnetID, sub.AvailabilityZone, l.zone)
-		}
-		if ip, err := netip.ParseAddr(l.privateIP); err == nil && !sub.usable(ip) {
-			return nil, nil, nil, invalidValue("Address %s does not fall within the subnet's address range", l.privateIP)
 		}
 		if !l.publicSet && len(l.secondary) == 0 {
 			l.public = sub.MapPublicIPOnLaunch
@@ -987,24 +1047,28 @@ func (s *Server) checkLaunch(rs *regionState, region string, l *launch) (*Image,
 	return image, devices, ni, nil
 }
 
-// checkNetwork checks l's network interfaces against the network cards of
-// its instance type and the subnets they go in, in l.zone, and fills in each
-// secondary interface's subnet and security groups. ni is the existing
-// interface the launch attaches, if any. The caller holds s.mu.
-func (s *Server) checkNetwork(rs *regionState, region string, l *launch, ni *NetworkInterface) *apiError {
-	t := s.instanceTypes[l.instanceType]
+// cardInterface is an interface of an instance, by network card and whether
+// it is an EFA interface.
+type cardInterface struct {
+	card int
+	efa  bool
+}
+
+func isEFA(interfaceType string) bool {
+	return interfaceType == interfaceTypeEFA || interfaceType == interfaceTypeEFAOnly
+}
+
+// fitsNetworkCards checks interfaces against the network cards and EFA
+// support of t.
+func fitsNetworkCards(t InstanceType, interfaces []cardInterface) *apiError {
+	perCard := make([]int, len(t.NetworkCards))
 	efa := 0
-	if primaryType := l.interfaceType; ni != nil && ni.InterfaceType == interfaceTypeEFA || ni == nil && primaryType == interfaceTypeEFA {
-		efa++
-	}
-	perCard := make([]int, max(len(t.NetworkCards), 1))
-	perCard[0]++
-	for _, li := range l.secondary {
-		if li.card >= len(t.NetworkCards) {
-			return invalidValue("Invalid network card index %d. The instance type %s has network cards 0 to %d.", li.card, t.InstanceType, len(t.NetworkCards)-1)
+	for _, ci := range interfaces {
+		if ci.card >= len(t.NetworkCards) {
+			return invalidValue("Invalid network card index %d. The instance type %s has network cards 0 to %d.", ci.card, t.InstanceType, len(t.NetworkCards)-1)
 		}
-		perCard[li.card]++
-		if li.interfaceType == interfaceTypeEFA || li.interfaceType == interfaceTypeEFAOnly {
+		perCard[ci.card]++
+		if ci.efa {
 			efa++
 		}
 	}
@@ -1019,9 +1083,51 @@ func (s *Server) checkNetwork(rs *regionState, region string, l *launch, ni *Net
 	case efa > t.MaximumEFAInterfaces:
 		return clientError("InvalidParameterCombination", "The instance type %s takes at most %d EFA network interfaces.", t.InstanceType, t.MaximumEFAInterfaces)
 	}
+	return nil
+}
+
+// checkNetwork checks l's network interfaces against the network cards of
+// its instance type and the subnets they go in, in l.zone, and fills in each
+// secondary interface's subnet and security groups. ni is the existing
+// interface the launch attaches, if any. The caller holds s.mu.
+func (s *Server) checkNetwork(rs *regionState, region string, l *launch, ni *NetworkInterface) *apiError {
+	primaryType := l.interfaceType
+	if ni != nil {
+		primaryType = ni.InterfaceType
+	}
+	interfaces := []cardInterface{{0, isEFA(primaryType)}}
+	for _, li := range l.secondary {
+		interfaces = append(interfaces, cardInterface{li.card, isEFA(li.interfaceType)})
+	}
+	if err := fitsNetworkCards(s.instanceTypes[l.instanceType], interfaces); err != nil {
+		return err
+	}
 	need := map[string]int{}
 	if ni == nil {
 		need[l.subnet] += l.count
+	}
+	requested := map[string]bool{}
+	claim := func(subnet, ip string) (string, *apiError) {
+		addr, err := netip.ParseAddr(ip)
+		if err != nil || !addr.Is4() {
+			return "", invalidValue("Invalid private IP address '%s'.", ip)
+		}
+		ip = addr.String()
+		key := privateKey(region, subnet, ip)
+		if _, taken := s.privateIPs[key]; taken || requested[key] {
+			return "", clientError("InvalidIPAddress.InUse", "Address %s is in use.", ip)
+		}
+		if sub, ok := rs.subnets[subnet]; ok && !sub.usable(addr) {
+			return "", invalidValue("Address %s does not fall within the subnet's address range", ip)
+		}
+		requested[key] = true
+		return ip, nil
+	}
+	if ni == nil && l.privateIP != "" {
+		var err *apiError
+		if l.privateIP, err = claim(l.subnet, l.privateIP); err != nil {
+			return err
+		}
 	}
 	for i := range l.secondary {
 		li := &l.secondary[i]
@@ -1030,19 +1136,15 @@ func (s *Server) checkNetwork(rs *regionState, region string, l *launch, ni *Net
 		if li.groups, err = rs.groupsFor(li.subnet, li.groups); err != nil {
 			return err
 		}
-		sub, held := rs.subnets[li.subnet]
-		if held && sub.AvailabilityZone != l.zone {
+		if sub, held := rs.subnets[li.subnet]; held && sub.AvailabilityZone != l.zone {
 			return invalidValue("The subnet '%s' is in %s, not %s.", sub.SubnetID, sub.AvailabilityZone, l.zone)
 		}
 		if li.privateIP != "" {
 			if l.count > 1 {
 				return clientError("InvalidParameterCombination", "A network interface ID or private IP address cannot be specified when launching more than one instance.")
 			}
-			if _, taken := s.privateIPs[privateKey(region, li.subnet, li.privateIP)]; taken {
-				return clientError("InvalidIPAddress.InUse", "Address %s is in use.", li.privateIP)
-			}
-			if ip, err := netip.ParseAddr(li.privateIP); held && err == nil && !sub.usable(ip) {
-				return invalidValue("Address %s does not fall within the subnet's address range", li.privateIP)
+			if li.privateIP, err = claim(li.subnet, li.privateIP); err != nil {
+				return err
 			}
 		}
 		if li.interfaceType != interfaceTypeEFAOnly {
@@ -1285,6 +1387,13 @@ func (s *Server) modifyInstanceAttribute(c *call) (response, *apiError) {
 	}
 	if inst.State != stateStopped {
 		return nil, clientError("IncorrectInstanceState", "The instance '%s' is not in the 'stopped' state.", id)
+	}
+	var interfaces []cardInterface
+	for _, ni := range rs.attached(inst) {
+		interfaces = append(interfaces, cardInterface{ni.NetworkCardIndex, isEFA(ni.InterfaceType)})
+	}
+	if err := fitsNetworkCards(s.instanceTypes[instanceType], interfaces); err != nil {
+		return nil, err
 	}
 	cpu := s.instanceTypes[instanceType].defaultCPUOptions()
 	cpu.AmdSevSnp = inst.CPUOptions.AmdSevSnp
