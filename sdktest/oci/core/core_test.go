@@ -157,11 +157,11 @@ func buildNetwork(t *testing.T, c clients, name, cidr string, defined map[string
 
 func TestANetworkIsBuiltAndTornDownAsAProvisionerDoes(t *testing.T) {
 	c := setup(t, ocienv.Options{
-		Identity: []ociidentity.Option{ociidentity.WithTagNamespace(ociidentity.TagNamespace{Name: "pw", Tags: []string{"pw-deployment-id"}})},
+		Identity: []ociidentity.Option{ociidentity.WithTagNamespace(ociidentity.TagNamespace{Name: "billing", Tags: []string{"deployment-id"}})},
 		Core:     []ocicore.Option{ocicore.WithSettleAfter(1)},
 	})
 	ctx := t.Context()
-	b := buildNetwork(t, c, "net1", "10.0.0.0/16", map[string]map[string]any{"pw": {"pw-deployment-id": "d-1"}})
+	b := buildNetwork(t, c, "net1", "10.0.0.0/16", map[string]map[string]any{"billing": {"deployment-id": "d-1"}})
 	if b.vcn.LifecycleState != core.VcnLifecycleStateProvisioning || b.vcn.DefaultDhcpOptionsId == nil || *b.vcn.VcnDomainName != "net1.oraclevcn.com" {
 		t.Fatalf("vcn = %+v", b.vcn)
 	}
@@ -174,7 +174,7 @@ func TestANetworkIsBuiltAndTornDownAsAProvisionerDoes(t *testing.T) {
 	}
 
 	vcns, err := c.network.ListVcns(ctx, core.ListVcnsRequest{CompartmentId: new(ocienv.Compartment), Limit: new(1)})
-	if err != nil || len(vcns.Items) != 1 || vcns.Items[0].FreeformTags["network-id"] != "n-1" || vcns.Items[0].DefinedTags["pw"]["pw-deployment-id"] != "d-1" {
+	if err != nil || len(vcns.Items) != 1 || vcns.Items[0].FreeformTags["network-id"] != "n-1" || vcns.Items[0].DefinedTags["billing"]["deployment-id"] != "d-1" {
 		t.Fatalf("list vcns = %+v, %v", vcns.Items, err)
 	}
 	_, err = c.network.DeleteVcn(ctx, core.DeleteVcnRequest{VcnId: b.vcn.Id})
@@ -257,7 +257,7 @@ func TestADefinedTagNamespaceThatDoesNotExistIsRefused(t *testing.T) {
 	c := setup(t, ocienv.Options{})
 	_, err := c.network.CreateVcn(t.Context(), core.CreateVcnRequest{
 		CompartmentId: new(ocienv.Compartment), CidrBlocks: []string{"10.0.0.0/16"},
-		DefinedTags: map[string]map[string]any{"pw": {"pw-deployment-id": "d-1"}},
+		DefinedTags: map[string]map[string]any{"billing": {"deployment-id": "d-1"}},
 	})
 	se := serviceError(t, err, http.StatusBadRequest, "RelatedResourceNotAuthorizedOrNotFound")
 	if !strings.Contains(strings.ToLower(se.GetMessage()), "tag namespace") {

@@ -63,7 +63,7 @@ func TestABucketIsEmptiedAndDeletedAsAProvisionerDoes(t *testing.T) {
 	_, c, ns := setup(t, ocienv.Options{})
 	ctx := t.Context()
 	bucket := "results"
-	tags := map[string]string{"session-id": "s-1", "pw-deployment-id": "d-1"}
+	tags := map[string]string{"session-id": "s-1", "deployment-id": "d-1"}
 	if err := createBucket(t, c, ns, bucket, tags); err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestListBucketsWithTagsAcrossPages(t *testing.T) {
 
 func TestBucketTagsUpdateWithIfMatch(t *testing.T) {
 	_, c, ns := setup(t, ocienv.Options{Identity: []ociidentity.Option{
-		ociidentity.WithTagNamespace(ociidentity.TagNamespace{Name: "pw", Tags: []string{"pw-deployment-id"}}),
+		ociidentity.WithTagNamespace(ociidentity.TagNamespace{Name: "billing", Tags: []string{"deployment-id"}}),
 	}})
 	ctx := t.Context()
 	bucket := "imported"
@@ -194,9 +194,9 @@ func TestBucketTagsUpdateWithIfMatch(t *testing.T) {
 	updated, err := c.UpdateBucket(ctx, objectstorage.UpdateBucketRequest{
 		NamespaceName: &ns, BucketName: &bucket, IfMatch: got.ETag,
 		FreeformTags: map[string]string{"owner": "them", "session-id": "s-1"},
-		DefinedTags:  map[string]map[string]any{"pw": {"pw-deployment-id": "d-1"}},
+		DefinedTags:  map[string]map[string]any{"billing": {"deployment-id": "d-1"}},
 	})
-	if err != nil || updated.FreeformTags["session-id"] != "s-1" || updated.DefinedTags["pw"]["pw-deployment-id"] != "d-1" || *updated.ETag == *got.ETag {
+	if err != nil || updated.FreeformTags["session-id"] != "s-1" || updated.DefinedTags["billing"]["deployment-id"] != "d-1" || *updated.ETag == *got.ETag {
 		t.Fatalf("update = %+v, %v", updated.Bucket, err)
 	}
 	_, err = c.UpdateBucket(ctx, objectstorage.UpdateBucketRequest{

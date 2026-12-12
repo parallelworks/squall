@@ -45,7 +45,7 @@ func TestAvailabilityDomainsResolveByZone(t *testing.T) {
 
 func TestTagNamespacesAcrossSubcompartmentsAndPages(t *testing.T) {
 	var opts []ociidentity.Option
-	for _, name := range []string{"pw", "ops", "finance"} {
+	for _, name := range []string{"billing", "ops", "finance"} {
 		opts = append(opts, ociidentity.WithTagNamespace(ociidentity.TagNamespace{Name: name, Tags: []string{"owner"}, CompartmentID: ocienv.Compartment}))
 	}
 	e := ocienv.Start(t, ocienv.Options{Identity: append(opts, ociidentity.WithTagNamespace(ociidentity.TagNamespace{Name: "root", Tags: []string{"k"}}))})
@@ -68,7 +68,7 @@ func TestTagNamespacesAcrossSubcompartmentsAndPages(t *testing.T) {
 		}
 		req.Page = resp.OpcNextPage
 	}
-	if got := strings.Join(names, ","); got != "finance,ops,pw,root" {
+	if got := strings.Join(names, ","); got != "billing,finance,ops,root" {
 		t.Errorf("namespaces = %s", got)
 	}
 	resp, err := c.ListTagNamespaces(t.Context(), identity.ListTagNamespacesRequest{CompartmentId: new(ocienv.Tenancy)})
