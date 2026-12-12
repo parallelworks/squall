@@ -2,6 +2,7 @@ package arm
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -26,7 +27,9 @@ type PolicyModify struct {
 // WithPolicyModify adds modify assignments, which change the body of each
 // PUT or PATCH of their type that names the field's parent object, as
 // Microsoft documents modify skipping a field whose parent the request leaves
-// out; a tag is set whether or not the request has tags.
+// out. A tag is added to or replaced in the tags a PUT gives, and in those a
+// PATCH gives, or the resource's own when the PATCH gives none, so the
+// resource keeps its other tags.
 func WithPolicyModify(assignments ...PolicyModify) Option {
 	return func(s *Server) { s.modify = append(s.modify, assignments...) }
 }
@@ -57,28 +60,68 @@ func (s *Server) applyModify(rt *route, r *http.Request) *apiError {
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
+	// A body that is not a JSON object is left for the handler to reject.
 	var doc map[string]any
-	if err := dec.Decode(&doc); err == nil && doc != nil {
-		for _, m := range fields {
-			setField(doc, strings.Split(m.Field, "."), m.Value)
-		}
+	if dec.Decode(&doc) == nil && doc != nil {
+		s.modifyDoc(r, doc, fields)
 		r.Body = io.NopCloser(bytes.NewReader(encode(doc)))
 	}
 	return nil
 }
 
-// setField sets the field path names in m to v, matching keys without regard
-// to case, when the field's parent object is there; under tags it makes the
-// tags object.
-func setField(m map[string]any, path []string, v any) {
-	for i, name := range path {
-		k := name
-		for existing := range m {
-			if strings.EqualFold(existing, name) {
-				k = existing
+// modifyDoc sets the fields of doc, the body of the write r, as the
+// assignments set them.
+func (s *Server) modifyDoc(r *http.Request, doc map[string]any, assignments []PolicyModify) {
+	for _, m := range assignments {
+		path := strings.Split(m.Field, ".")
+		// A PATCH's tags replace the resource's, so one that sends none keeps them, with the assignment's added.
+		if r.Method == http.MethodPatch && strings.EqualFold(path[0], "tags") {
+			if k := matchKey(doc, "tags"); k == "" || doc[k] == nil {
+				doc[cmp.Or(k, "tags")] = s.currentTags(r)
 			}
 		}
+		setField(doc, path, m.Value)
+	}
+}
+
+// currentTags returns the tags of the resource r writes, as a body gives them.
+func (s *Server) currentTags(r *http.Request) map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]any{}
+	if res := s.resources[key("/"+strings.Trim(r.URL.Path, "/"))]; res != nil {
+		for k, v := range res.tags {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// matchKey returns the key of m that is name without regard to case, the
+// first in byte order when several are, or "" when none is.
+func matchKey(m map[string]any, name string) string {
+	match := ""
+	for k := range m {
+		if strings.EqualFold(k, name) && (match == "" || k < match) {
+			match = k
+		}
+	}
+	return match
+}
+
+// setField sets the field path names in m to v, matching keys without regard
+// to case, when the field's parent object is there; under tags it makes the
+// tags object. The field replaces any other keys that differ from it only in
+// case, as tag names do.
+func setField(m map[string]any, path []string, v any) {
+	for i, name := range path {
+		k := cmp.Or(matchKey(m, name), name)
 		if i == len(path)-1 {
+			for other := range m {
+				if other != k && strings.EqualFold(other, name) {
+					delete(m, other)
+				}
+			}
 			m[k] = v
 			return
 		}

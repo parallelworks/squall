@@ -117,6 +117,44 @@ func TestImageVersionDeletableWithoutTheAssignment(t *testing.T) {
 	}
 }
 
+func TestPolicyModifyTagKeepsOtherTagsThroughAPatch(t *testing.T) {
+	c := setup(t, arm.WithPolicyModify(arm.PolicyModify{
+		ResourceType: "Microsoft.Compute/virtualMachines", Field: "tags.costCenter", Value: "cc-1",
+	}))
+	c.createGroup(t, group, nil)
+	vm := c.createVM(t, "vm", c.createNIC(t, group, "nic", nil))
+	tags := func() map[string]string {
+		t.Helper()
+		got, err := c.vms.Get(t.Context(), group, "vm", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for k, v := range got.Tags {
+			out[k] = *v
+		}
+		return out
+	}
+	if got := tags(); len(got) != 2 || got["session"] != "s" || got["costCenter"] != "cc-1" || *vm.Tags["costCenter"] != "cc-1" {
+		t.Fatalf("tags after the create = %v", got)
+	}
+	if _, err := c.updateDisks(t, "vm", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := tags(); len(got) != 2 || got["session"] != "s" || got["costCenter"] != "cc-1" {
+		t.Fatalf("tags after a PATCH of properties alone = %v", got)
+	}
+	p, err := c.vms.BeginUpdate(t.Context(), group, "vm", armcompute.VirtualMachineUpdate{
+		Tags: map[string]*string{"owner": new("a"), "CostCenter": new("old")},
+	}, nil)
+	if _, err = wait(t, p, err); err != nil {
+		t.Fatal(err)
+	}
+	if got := tags(); len(got) != 2 || got["owner"] != "a" || got["CostCenter"] != "cc-1" {
+		t.Fatalf("tags after a PATCH that sets tags = %v", got)
+	}
+}
+
 func TestPolicyModifySetsATag(t *testing.T) {
 	c := setup(t, arm.WithPolicyModify(arm.PolicyModify{
 		ResourceType: "Microsoft.Network/publicIPAddresses", Field: "tags.costCenter", Value: "cc-1",
