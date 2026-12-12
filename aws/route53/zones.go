@@ -2,6 +2,8 @@ package route53
 
 import (
 	"encoding/xml"
+	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -19,7 +21,7 @@ const (
 	maxTagChange = 10
 )
 
-// HostedZone is a private hosted zone.
+// HostedZone is a public or private hosted zone.
 type HostedZone struct {
 	// ID is the zone's ID without the "/hostedzone/" prefix.
 	ID string
@@ -27,8 +29,13 @@ type HostedZone struct {
 	Name            string
 	CallerReference string
 	Comment         string
-	// VPCs are the VPCs the zone is associated with, in the order they were associated.
+	// Private is true for a private zone, which answers only in its VPCs.
+	Private bool
+	// VPCs are a private zone's VPCs, in the order they were associated.
 	VPCs []VPC
+	// NameServers are a public zone's name servers, from its delegation set,
+	// without trailing dots.
+	NameServers []string
 	// Tags is nil while the zone has none.
 	Tags map[string]string
 }
@@ -47,8 +54,50 @@ type zone struct {
 func (z *zone) clone() HostedZone {
 	c := z.HostedZone
 	c.VPCs = slices.Clone(z.VPCs)
+	c.NameServers = slices.Clone(z.NameServers)
 	c.Tags = maps.Clone(z.Tags)
 	return c
+}
+
+// privateNameServers are the name servers every private zone's NS record set names.
+var privateNameServers = []string{"ns-1536.awsdns-00.co.uk", "ns-0.awsdns-00.com", "ns-1024.awsdns-00.org", "ns-512.awsdns-00.net"}
+
+// nameServers returns a new public zone's four name servers, one in each of
+// the top-level domains Route 53 spreads them over. The caller holds s.mu.
+func (s *Server) nameServers() []string {
+	s.delegations++
+	n := int(s.delegations % 512)
+	return []string{
+		fmt.Sprintf("ns-%d.awsdns-%02d.co.uk", 1536+n, n/8),
+		fmt.Sprintf("ns-%d.awsdns-%02d.com", n, n/8),
+		fmt.Sprintf("ns-%d.awsdns-%02d.org", 1024+n, n/8),
+		fmt.Sprintf("ns-%d.awsdns-%02d.net", 512+n, n/8),
+	}
+}
+
+// unusedZoneID returns an ID no zone has. The caller holds s.mu.
+func (s *Server) unusedZoneID() string {
+	for {
+		if id := s.newID("Z"); s.zones[id] == nil {
+			return id
+		}
+	}
+}
+
+// store keeps h as a new zone with the SOA and NS record sets Route 53 creates.
+// The caller holds s.mu.
+func (s *Server) store(h HostedZone) *zone {
+	servers := h.NameServers
+	if h.Private {
+		servers = privateNameServers
+	}
+	z := &zone{HostedZone: h, records: map[recordKey]*RecordSet{}}
+	for _, rs := range defaultRecordSets(h.Name, servers) {
+		z.records[rs.key()] = rs
+	}
+	s.zones[h.ID] = z
+	s.references[h.CallerReference] = h.ID
+	return z
 }
 
 type change struct {
@@ -75,6 +124,10 @@ type vpcXML struct {
 	VPCId     string `xml:"VPCId"`
 }
 
+type delegationSetXML struct {
+	NameServers []string `xml:"NameServers>NameServer"`
+}
+
 type changeInfoXML struct {
 	ID          string `xml:"Id"`
 	Status      string `xml:"Status"`
@@ -85,9 +138,17 @@ type changeInfoXML struct {
 func (z *zone) xml() hostedZoneXML {
 	return hostedZoneXML{
 		ID: "/hostedzone/" + z.ID, Name: z.Name, CallerReference: z.CallerReference,
-		Config:                 hostedZoneConfigXML{Comment: z.Comment, PrivateZone: true},
+		Config:                 hostedZoneConfigXML{Comment: z.Comment, PrivateZone: z.Private},
 		ResourceRecordSetCount: len(z.records),
 	}
+}
+
+// delegationSet returns a public zone's delegation set, and nil for a private zone.
+func (z *zone) delegationSet() *delegationSetXML {
+	if z.Private {
+		return nil
+	}
+	return &delegationSetXML{NameServers: z.NameServers}
 }
 
 func (z *zone) vpcsXML() []vpcXML {
@@ -154,14 +215,21 @@ type createHostedZoneRequest struct {
 		Comment     string `xml:"Comment"`
 		PrivateZone bool   `xml:"PrivateZone"`
 	} `xml:"HostedZoneConfig"`
-	DelegationSetID string `xml:"DelegationSetId"`
+	DelegationSetID         string `xml:"DelegationSetId"`
+	EnablePublicDNSFallback bool   `xml:"EnablePublicDNSFallback"`
+}
+
+// peekCreate reads a CreateHostedZone body before the call is handled, reporting false if it is not XML.
+func peekCreate(c *call) (createHostedZoneRequest, bool) {
+	var in createHostedZoneRequest
+	//nolint:gosec // the body is bounded by maxBody
+	return in, xml.Unmarshal(c.body, &in) == nil
 }
 
 // createTarget names the zone a CreateHostedZone creates.
 func createTarget(c *call) string {
-	var in createHostedZoneRequest
-	//nolint:gosec // the body is bounded by maxBody
-	if xml.Unmarshal(c.body, &in) != nil {
+	in, ok := peekCreate(c)
+	if !ok {
 		return ""
 	}
 	if name, ok := canonicalName(in.Name); ok {
@@ -183,53 +251,61 @@ func (s *Server) createHostedZone(c *call) (*reply, *apiError) {
 		return nil, invalidDomainName(in.Name)
 	}
 	if in.DelegationSetID != "" {
-		return nil, invalidInput("squall: delegation sets are not supported")
+		return nil, invalidInput("squall: reusable delegation sets are not supported")
 	}
-	if in.VPC == nil {
-		return nil, invalidInput("squall: only private hosted zones, created with a VPC, are supported")
-	}
-	comment := ""
+	h := HostedZone{Name: name, CallerReference: in.CallerReference, Private: in.VPC != nil}
 	if in.HostedZoneConfig != nil {
-		comment = in.HostedZoneConfig.Comment
+		h.Comment = in.HostedZoneConfig.Comment
+		if in.HostedZoneConfig.PrivateZone && !h.Private {
+			return nil, invalidInput("squall: a private hosted zone needs a VPC")
+		}
 	}
-	if utf8.RuneCountInString(comment) > 256 {
+	if in.EnablePublicDNSFallback && !h.Private {
+		return nil, invalidInput("Invalid request: public DNS fallback is supported only for private hosted zones")
+	}
+	if utf8.RuneCountInString(h.Comment) > 256 {
 		return nil, invalidInput("Invalid request: a comment is up to 256 characters")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v, err := s.vpc(in.VPC)
-	if err != nil {
-		return nil, err
+	if h.Private {
+		v, err := s.vpc(in.VPC)
+		if err != nil {
+			return nil, err
+		}
+		h.VPCs = []VPC{v}
 	}
 	if _, ok := s.references[in.CallerReference]; ok {
 		return nil, clientError(http.StatusConflict, "HostedZoneAlreadyExists",
 			"A hosted zone has already been created with the specified caller reference.")
 	}
-	if other, ok := s.associated(name, v); ok {
-		return nil, conflictingDomain(v, other.ID)
+	if h.Private {
+		if other, ok := s.associated(name, h.VPCs[0]); ok {
+			return nil, conflictingDomain(h.VPCs[0], other.ID)
+		}
+	} else {
+		h.NameServers = s.nameServers()
 	}
-	z := &zone{
-		ID: s.newID("Z"), Name: name, CallerReference: in.CallerReference, Comment: comment, VPCs: []VPC{v},
-		records: map[recordKey]*RecordSet{},
-	}
-	for _, rs := range defaultRecordSets(name) {
-		z.records[rs.key()] = rs
-	}
-	s.zones[z.ID] = z
-	s.references[in.CallerReference] = z.ID
+	h.ID = s.unusedZoneID()
+	z := s.store(h)
 	location := "https://" + c.r.Host + prefix + "hostedzone/" + z.ID
 	if c.r.TLS == nil {
 		location = "http://" + c.r.Host + prefix + "hostedzone/" + z.ID
+	}
+	var vpc *vpcXML
+	if h.Private {
+		vpc = &z.vpcsXML()[0]
 	}
 	return &reply{
 		status: http.StatusCreated,
 		header: map[string]string{"Location": location},
 		body: struct {
-			XMLName    xml.Name      `xml:"https://route53.amazonaws.com/doc/2013-04-01/ CreateHostedZoneResponse"`
-			HostedZone hostedZoneXML `xml:"HostedZone"`
-			ChangeInfo changeInfoXML `xml:"ChangeInfo"`
-			VPC        vpcXML        `xml:"VPC"`
-		}{HostedZone: z.xml(), ChangeInfo: s.record(""), VPC: vpcXML{VPCRegion: v.Region, VPCId: v.ID}},
+			XMLName       xml.Name          `xml:"https://route53.amazonaws.com/doc/2013-04-01/ CreateHostedZoneResponse"`
+			HostedZone    hostedZoneXML     `xml:"HostedZone"`
+			ChangeInfo    changeInfoXML     `xml:"ChangeInfo"`
+			DelegationSet *delegationSetXML `xml:"DelegationSet,omitempty"`
+			VPC           *vpcXML           `xml:"VPC,omitempty"`
+		}{HostedZone: z.xml(), ChangeInfo: s.record(""), DelegationSet: z.delegationSet(), VPC: vpc},
 	}, nil
 }
 
@@ -241,10 +317,45 @@ func (s *Server) getHostedZone(c *call) (*reply, *apiError) {
 		return nil, err
 	}
 	return &reply{body: struct {
-		XMLName    xml.Name      `xml:"https://route53.amazonaws.com/doc/2013-04-01/ GetHostedZoneResponse"`
-		HostedZone hostedZoneXML `xml:"HostedZone"`
-		VPCs       []vpcXML      `xml:"VPCs>VPC"`
-	}{HostedZone: z.xml(), VPCs: z.vpcsXML()}}, nil
+		XMLName       xml.Name          `xml:"https://route53.amazonaws.com/doc/2013-04-01/ GetHostedZoneResponse"`
+		HostedZone    hostedZoneXML     `xml:"HostedZone"`
+		DelegationSet *delegationSetXML `xml:"DelegationSet,omitempty"`
+		VPCs          []vpcXML          `xml:"VPCs>VPC"`
+	}{HostedZone: z.xml(), DelegationSet: z.delegationSet(), VPCs: z.vpcsXML()}}, nil
+}
+
+func (s *Server) listHostedZones(c *call) (*reply, *apiError) {
+	limit, err := maxItems(c, maxZonesPage)
+	if err != nil {
+		return nil, err
+	}
+	marker, typ := c.query.Get("marker"), c.query.Get("hostedzonetype")
+	if typ != "" && typ != "PrivateHostedZone" {
+		return nil, invalidInput("Invalid request: %q is not a hosted zone type, which must be PrivateHostedZone", typ)
+	}
+	type page struct {
+		XMLName     xml.Name        `xml:"https://route53.amazonaws.com/doc/2013-04-01/ ListHostedZonesResponse"`
+		HostedZones []hostedZoneXML `xml:"HostedZones>HostedZone"`
+		Marker      string          `xml:"Marker,omitempty"`
+		IsTruncated bool            `xml:"IsTruncated"`
+		NextMarker  string          `xml:"NextMarker,omitempty"`
+		MaxItems    string          `xml:"MaxItems"`
+	}
+	out := page{Marker: marker, MaxItems: strconv.Itoa(limit), HostedZones: []hostedZoneXML{}}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range slices.Sorted(maps.Keys(s.zones)) {
+		z := s.zones[id]
+		if id < marker || typ != "" && !z.Private {
+			continue
+		}
+		if len(out.HostedZones) == limit {
+			out.IsTruncated, out.NextMarker = true, id
+			break
+		}
+		out.HostedZones = append(out.HostedZones, z.xml())
+	}
+	return &reply{body: out}, nil
 }
 
 // sortedZones returns the zones in the order ListHostedZonesByName lists them. The caller holds s.mu.
@@ -360,6 +471,10 @@ func (s *Server) associateVPC(c *call) (*reply, *apiError) {
 	if err != nil {
 		return nil, err
 	}
+	if !z.Private {
+		return nil, clientError(http.StatusBadRequest, "PublicZoneVPCAssociation",
+			"You're trying to associate a VPC with a public hosted zone. Amazon Route 53 doesn't support associating a VPC with a public hosted zone.")
+	}
 	v, err := s.vpc(in.VPC)
 	if err != nil {
 		return nil, err
@@ -414,6 +529,16 @@ type tagXML struct {
 	Value string `xml:"Value"`
 }
 
+func checkTag(key, value string) *apiError {
+	if n := utf8.RuneCountInString(key); n < 1 || n > 128 || utf8.RuneCountInString(value) > 256 {
+		return invalidInput("Invalid request: tag keys are 1 to 128 characters and values up to 256")
+	}
+	if strings.HasPrefix(strings.ToLower(key), "aws:") {
+		return invalidInput("Invalid request: tag keys may not start with aws:")
+	}
+	return nil
+}
+
 // taggedZone returns the hosted zone a tags call names. The caller holds s.mu.
 func (s *Server) taggedZone(c *call) (*zone, *apiError) {
 	switch c.resourceType {
@@ -437,11 +562,8 @@ func (s *Server) changeTags(c *call) (*reply, *apiError) {
 		return nil, invalidInput("Invalid request: a call adds and removes up to %d tags each", maxTagChange)
 	}
 	for _, t := range in.AddTags {
-		if n := utf8.RuneCountInString(t.Key); n < 1 || n > 128 || utf8.RuneCountInString(t.Value) > 256 {
-			return nil, invalidInput("Invalid request: tag keys are 1 to 128 characters and values up to 256")
-		}
-		if strings.HasPrefix(strings.ToLower(t.Key), "aws:") {
-			return nil, invalidInput("Invalid request: tag keys may not start with aws:")
+		if err := checkTag(t.Key, t.Value); err != nil {
+			return nil, err
 		}
 	}
 	s.mu.Lock()
@@ -515,4 +637,89 @@ func (s *Server) LookupHostedZone(id string) (HostedZone, bool) {
 		return HostedZone{}, false
 	}
 	return z.clone(), true
+}
+
+// PutHostedZone stores z as if it had been created, replacing a zone with the
+// same ID and its record sets, and returns it as stored. The zone is public
+// unless Private is set, when it needs a VPC. PutHostedZone fills in what z
+// leaves empty: the ID, the caller reference, which becomes the ID, and a
+// public zone's name servers. The zone starts with the SOA and NS record sets
+// a created one has. Use it to set up zones without calls, such as more than
+// a page of them.
+func (s *Server) PutHostedZone(z HostedZone) (HostedZone, error) {
+	name, ok := canonicalName(z.Name)
+	if !ok {
+		return HostedZone{}, invalidDomainName(z.Name)
+	}
+	z.Name = name
+	z.ID = strings.TrimPrefix(z.ID, "/hostedzone/")
+	if z.ID != "" && (len(z.ID) > 32 || strings.Trim(z.ID, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "") {
+		return HostedZone{}, fmt.Errorf("squall: hosted zone ID %q is not up to 32 uppercase letters and digits", z.ID)
+	}
+	if utf8.RuneCountInString(z.CallerReference) > 128 || utf8.RuneCountInString(z.Comment) > 256 {
+		return HostedZone{}, errors.New("squall: a caller reference is up to 128 characters and a comment up to 256")
+	}
+	switch {
+	case z.Private && len(z.VPCs) == 0:
+		return HostedZone{}, errors.New("squall: a private hosted zone needs a VPC")
+	case z.Private && len(z.NameServers) > 0:
+		return HostedZone{}, errors.New("squall: a private hosted zone has no delegation set")
+	case !z.Private && len(z.VPCs) > 0:
+		return HostedZone{}, errors.New("squall: a public hosted zone has no VPCs")
+	}
+	for i, v := range z.VPCs {
+		if v.Region == "" || v.ID == "" {
+			return HostedZone{}, errors.New("squall: a VPC needs a region and an ID")
+		}
+		if slices.Contains(z.VPCs[:i], v) {
+			return HostedZone{}, fmt.Errorf("squall: VPC %s in %s is listed twice", v.ID, v.Region)
+		}
+	}
+	z.VPCs = slices.Clone(z.VPCs)
+	var servers []string
+	for _, ns := range z.NameServers {
+		canonical, ok := canonicalName(ns)
+		if !ok {
+			return HostedZone{}, invalidDomainName(ns)
+		}
+		servers = append(servers, strings.TrimSuffix(canonical, "."))
+	}
+	z.NameServers = servers
+	if len(z.Tags) > maxTags {
+		return HostedZone{}, fmt.Errorf("squall: a hosted zone has up to %d tags", maxTags)
+	}
+	for k, v := range z.Tags {
+		if err := checkTag(k, v); err != nil {
+			return HostedZone{}, err
+		}
+	}
+	z.Tags = maps.Clone(z.Tags)
+	if len(z.Tags) == 0 {
+		z.Tags = nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if z.ID == "" {
+		z.ID = s.unusedZoneID()
+	}
+	if z.CallerReference == "" {
+		z.CallerReference = z.ID
+	}
+	if id, ok := s.references[z.CallerReference]; ok && id != z.ID {
+		return HostedZone{}, fmt.Errorf("squall: caller reference %q belongs to hosted zone %s", z.CallerReference, id)
+	}
+	for _, other := range s.zones {
+		if other.ID == z.ID || other.Name != z.Name {
+			continue
+		}
+		for _, v := range z.VPCs {
+			if slices.Contains(other.VPCs, v) {
+				return HostedZone{}, conflictingDomain(v, other.ID)
+			}
+		}
+	}
+	if !z.Private && len(z.NameServers) == 0 {
+		z.NameServers = s.nameServers()
+	}
+	return s.store(z).clone(), nil
 }
