@@ -79,9 +79,10 @@ func (s *Server) newRouteTable(rs *regionState, v *VPC, id string, tags map[stri
 }
 
 // newMainRouteTable stores v's main route table. The caller holds s.mu.
-func (s *Server) newMainRouteTable(rs *regionState, v *VPC) {
+func (s *Server) newMainRouteTable(rs *regionState, v *VPC) *RouteTable {
 	rt := s.newRouteTable(rs, v, "", nil)
 	rt.Associations = []RouteTableAssociation{{AssociationID: s.newID("rtbassoc"), Main: true}}
+	return rt
 }
 
 // routeState is "active" while the route's target can carry traffic for the
