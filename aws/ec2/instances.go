@@ -52,6 +52,9 @@ type Instance struct {
 	NetworkInterfaceID string
 	SubnetID           string
 	PrivateIPAddress   string
+	// NetworkInterfaceIDs are every interface the instance launched with, the
+	// primary first, until the instance is terminated.
+	NetworkInterfaceIDs []string
 	// PublicIPAddress is the public IP address EC2 assigned the instance at
 	// launch. It is released while the instance is stopped or has an Elastic
 	// IP address.
@@ -78,6 +81,7 @@ type Instance struct {
 
 func (inst *Instance) clone() Instance {
 	c := *inst
+	c.NetworkInterfaceIDs = slices.Clone(inst.NetworkInterfaceIDs)
 	c.Tags = maps.Clone(inst.Tags)
 	return c
 }
@@ -185,6 +189,18 @@ func (v *regionView) primary(inst *Instance) *NetworkInterface {
 	return nil
 }
 
+// attached returns the interfaces inst launched with that are still
+// attached to it, the primary first.
+func (rs *regionState) attached(inst *Instance) []*NetworkInterface {
+	var out []*NetworkInterface
+	for _, id := range inst.NetworkInterfaceIDs {
+		if ni, ok := rs.interfaces[id]; ok && ni.InstanceID == inst.InstanceID {
+			out = append(out, ni)
+		}
+	}
+	return out
+}
+
 // vpcOf returns the VPC of inst's subnet, when the server holds the subnet.
 func (v *regionView) vpcOf(inst *Instance) string {
 	if sub, ok := v.rs.subnets[inst.SubnetID]; ok {
@@ -247,7 +263,9 @@ func (v *regionView) instanceXML(inst *Instance) instanceXML {
 		for _, g := range ni.SecurityGroupIDs {
 			out.Groups = append(out.Groups, groupXML{g})
 		}
-		out.NetworkInterfaces = []interfaceXML{ni.xml(v.public[ni.NetworkInterfaceID])}
+	}
+	for _, ni := range v.rs.attached(inst) {
+		out.NetworkInterfaces = append(out.NetworkInterfaces, ni.xml(v.public[ni.NetworkInterfaceID]))
 	}
 	for _, vol := range v.volumes[inst.InstanceID] {
 		var d instanceBlockDeviceXML
@@ -297,7 +315,11 @@ func (v *regionView) instanceFields(inst *Instance) func(string) ([]string, bool
 		case "key-name":
 			return one(inst.KeyName), true
 		case "network-interface.network-interface-id":
-			return one(inst.NetworkInterfaceID), true
+			var ids []string
+			for _, ni := range v.rs.attached(inst) {
+				ids = append(ids, ni.NetworkInterfaceID)
+			}
+			return ids, true
 		case "placement-group-name":
 			return one(inst.PlacementGroup), true
 		case "private-ip-address":
@@ -399,14 +421,14 @@ func (s *Server) settle(rs *regionState, inst *Instance) {
 		return
 	}
 	s.releasePublicIP(inst)
-	if ni, ok := rs.interfaces[inst.NetworkInterfaceID]; ok && ni.InstanceID == inst.InstanceID {
+	for _, ni := range rs.attached(inst) {
 		if ni.DeleteOnTermination {
 			s.removeInterface(rs, ni)
 		} else {
 			ni.Status, ni.InstanceID, ni.AttachmentID = statusAvailable, "", ""
 		}
 	}
-	inst.NetworkInterfaceID, inst.SubnetID, inst.PrivateIPAddress = "", "", ""
+	inst.NetworkInterfaceID, inst.NetworkInterfaceIDs, inst.SubnetID, inst.PrivateIPAddress = "", nil, "", ""
 	for _, vol := range rs.volumes {
 		if vol.InstanceID != inst.InstanceID {
 			continue
@@ -456,9 +478,20 @@ type launch struct {
 	tags                 map[string]map[string]string
 	token                string
 	interfaceType        string
-	metadata             MetadataOptions
-	dnsName              PrivateDNSNameOptions
-	cpu                  CPUOptions
+	// secondary are the network interfaces the launch creates beside the primary one.
+	secondary []launchInterface
+	metadata  MetadataOptions
+	dnsName   PrivateDNSNameOptions
+	cpu       CPUOptions
+}
+
+// launchInterface is a network interface a launch creates beside the primary one.
+type launchInterface struct {
+	subnet, privateIP, desc string
+	groups                  []string
+	interfaceType           string
+	card, device            int
+	deleteOnTermination     bool
 }
 
 // deviceOverride is a RunInstances block device mapping; the set fields say
@@ -557,9 +590,6 @@ func (l *launch) readInterface(p *params) *apiError {
 		l.deleteInterface = true
 		return nil
 	}
-	if len(specs) > 1 {
-		return invalidValue("squall: only one network interface, at device index 0, is supported.")
-	}
 	switch {
 	case l.subnet != "":
 		return clientError("InvalidParameterCombination", "Network interfaces and an instance-level subnet ID may not be specified on the same request")
@@ -568,41 +598,102 @@ func (l *launch) readInterface(p *params) *apiError {
 	case l.privateIP != "":
 		return clientError("InvalidParameterCombination", "Network interfaces and an instance-level private IP address may not be specified on the same request")
 	}
-	n := "NetworkInterface." + specs[0] + "."
-	switch p.get(n + "DeviceIndex") {
-	case "":
-		return invalidValue("Each network interface requires a device index.")
-	case "0":
-	default:
-		return invalidValue("squall: only one network interface, at device index 0, is supported.")
+	primary, otherCard := false, -1
+	for _, n := range specs {
+		k := "NetworkInterface." + n + "."
+		if p.values.Get(k+"DeviceIndex") == "" {
+			return invalidValue("Each network interface requires a device index.")
+		}
+		device, err := p.int(k + "DeviceIndex")
+		if err != nil {
+			return err
+		}
+		card, err := p.int(k + "NetworkCardIndex")
+		if err != nil {
+			return err
+		}
+		if device < 0 || card < 0 {
+			return invalidValue("Invalid device index %d or network card index %d.", device, card)
+		}
+		switch {
+		case device == 0 && card == 0 && !primary:
+			primary = true
+			if err := l.readPrimary(p, k); err != nil {
+				return err
+			}
+			continue
+		case device == 0 && otherCard < 0:
+			otherCard = card
+		}
+		li, err := readSecondaryInterface(p, k)
+		if err != nil {
+			return err
+		}
+		li.device, li.card = device, card
+		if device == 0 && card == 0 || slices.ContainsFunc(l.secondary, func(o launchInterface) bool { return o.card == card && o.device == device }) {
+			return invalidValue("Each network interface requires a unique device index on its network card: %d is used more than once on network card %d.", device, card)
+		}
+		l.secondary = append(l.secondary, li)
 	}
-	l.interfaceID, l.subnet, l.privateIP = p.get(n+"NetworkInterfaceId"), p.get(n+"SubnetId"), p.get(n+"PrivateIpAddress")
-	l.desc, l.groups = p.get(n+"Description"), p.list(n+"SecurityGroupId")
+	switch {
+	case !primary && otherCard > 0:
+		return invalidValue("Invalid network card index %d. The primary network interface must be assigned to network card index 0.", otherCard)
+	case !primary:
+		return invalidValue("A primary network interface, at device index 0 on network card 0, is required.")
+	case len(l.secondary) > 0 && l.public:
+		return clientError("InvalidParameterCombination", "The associatePublicIPAddress parameter cannot be specified when launching with multiple network interfaces.")
+	case len(l.secondary) > 0 && l.interfaceID != "":
+		return invalidValue("squall: an existing network interface can only be the one network interface of a launch.")
+	}
+	return nil
+}
+
+// readPrimary reads the network interface at k, the primary one.
+func (l *launch) readPrimary(p *params, k string) *apiError {
+	l.interfaceID, l.subnet, l.privateIP = p.get(k+"NetworkInterfaceId"), p.get(k+"SubnetId"), p.get(k+"PrivateIpAddress")
+	l.desc, l.groups = p.get(k+"Description"), p.list(k+"SecurityGroupId")
 	var err *apiError
-	if p.get(n+"InterfaceType") == "efa-only" {
+	if p.get(k+"InterfaceType") == interfaceTypeEFAOnly {
 		return invalidValue("An efa-only network interface cannot be the primary network interface (device index 0).")
 	}
-	if l.interfaceType, err = p.enum(n+"InterfaceType", "", interfaceTypes...); err != nil {
+	if l.interfaceType, err = p.enum(k+"InterfaceType", "", interfaceTypes...); err != nil {
 		return err
 	}
-	card, err := p.int(n + "NetworkCardIndex")
-	if err != nil {
+	l.publicSet = p.values.Has(k + "AssociatePublicIpAddress")
+	if l.public, err = p.bool(k+"AssociatePublicIpAddress", false); err != nil {
 		return err
 	}
-	if card != 0 {
-		return invalidValue("Invalid network card index %d. The primary network interface must be assigned to network card index 0.", card)
-	}
-	l.publicSet = p.values.Has(n + "AssociatePublicIpAddress")
-	if l.public, err = p.bool(n+"AssociatePublicIpAddress", false); err != nil {
-		return err
-	}
-	if l.deleteInterface, err = p.bool(n+"DeleteOnTermination", l.interfaceID == ""); err != nil {
+	if l.deleteInterface, err = p.bool(k+"DeleteOnTermination", l.interfaceID == ""); err != nil {
 		return err
 	}
 	if l.interfaceID != "" && (l.subnet != "" || l.privateIP != "" || l.desc != "" || len(l.groups) > 0 || l.public) {
 		return clientError("InvalidParameterCombination", "A network interface ID cannot be specified with a subnet, private IP address, description, security groups or public IP address.")
 	}
 	return nil
+}
+
+// readSecondaryInterface reads the network interface at k, one beside the primary.
+func readSecondaryInterface(p *params, k string) (launchInterface, *apiError) {
+	li := launchInterface{subnet: p.get(k + "SubnetId"), privateIP: p.get(k + "PrivateIpAddress"), desc: p.get(k + "Description"), groups: p.list(k + "SecurityGroupId")}
+	if p.get(k+"NetworkInterfaceId") != "" {
+		return li, invalidValue("squall: an existing network interface can only be the one network interface of a launch.")
+	}
+	var err *apiError
+	if li.interfaceType, err = p.enum(k+"InterfaceType", "", append(slices.Clone(interfaceTypes), interfaceTypeEFAOnly)...); err != nil {
+		return li, err
+	}
+	if li.interfaceType == interfaceTypeEFAOnly && li.privateIP != "" {
+		return li, invalidValue("An efa-only network interface cannot have a private IP address.")
+	}
+	if public, err := p.bool(k+"AssociatePublicIpAddress", false); err != nil {
+		return li, err
+	} else if public {
+		return li, clientError("InvalidParameterCombination", "The associatePublicIPAddress parameter cannot be specified when launching with multiple network interfaces.")
+	}
+	if li.deleteOnTermination, err = p.bool(k+"DeleteOnTermination", true); err != nil {
+		return li, err
+	}
+	return li, nil
 }
 
 func readDevices(p *params) ([]deviceOverride, *apiError) {
@@ -722,13 +813,7 @@ func (s *Server) runInstances(c *call) (response, *apiError) {
 	rs = s.region(c.region)
 	reservation := s.newID("r")
 	now := time.Now()
-	zone := cmp.Or(l.zone, c.region+"a")
-	if sub, ok := rs.subnets[l.subnet]; ok {
-		zone = sub.AvailabilityZone
-	}
-	if ni != nil {
-		zone = ni.AvailabilityZone
-	}
+	zone := l.zone
 	run := runRecord{reservationID: reservation}
 	for i := range l.count {
 		id := c.id
@@ -750,6 +835,19 @@ func (s *Server) runInstances(c *call) (response, *apiError) {
 			attached.Status, attached.InstanceID, attached.AttachmentID = statusInUse, id, s.newID("eni-attach")
 		}
 		attached.DeleteOnTermination = l.deleteInterface
+		interfaceIDs := []string{attached.NetworkInterfaceID}
+		for _, li := range l.secondary {
+			created, err := s.storeInterface(c.region, NetworkInterface{
+				SubnetID: li.subnet, AvailabilityZone: zone, Description: li.desc, PrivateIPAddress: li.privateIP,
+				SecurityGroupIDs: li.groups, Tags: maps.Clone(l.tags["network-interface"]), InstanceID: id,
+				InterfaceType: li.interfaceType, DeviceIndex: li.device, NetworkCardIndex: li.card,
+			})
+			if err != nil {
+				return nil, err
+			}
+			created.DeleteOnTermination = li.deleteOnTermination
+			interfaceIDs = append(interfaceIDs, created.NetworkInterfaceID)
+		}
 		for _, m := range devices {
 			vol := s.newVolume(rs, "", c.region, zone, m, l.tags["volume"], now)
 			vol.State, vol.InstanceID, vol.Device, vol.AttachmentState = statusInUse, id, m.DeviceName, attachmentAttached
@@ -758,7 +856,8 @@ func (s *Server) runInstances(c *call) (response, *apiError) {
 		inst := &Instance{
 			Region: c.region, InstanceID: id, ReservationID: reservation, ImageID: image.ImageID,
 			InstanceType: l.instanceType, Architecture: image.Architecture, AvailabilityZone: zone,
-			PlacementGroup: l.group, PlacementGroupID: l.groupID, NetworkInterfaceID: attached.NetworkInterfaceID, SubnetID: attached.SubnetID,
+			PlacementGroup: l.group, PlacementGroupID: l.groupID, NetworkInterfaceID: attached.NetworkInterfaceID,
+			NetworkInterfaceIDs: interfaceIDs, SubnetID: attached.SubnetID,
 			PrivateIPAddress: attached.PrivateIPAddress, RootDeviceName: image.RootDeviceName, KeyName: l.keyName,
 			ClientToken: l.token, UserData: l.userData, EBSOptimized: l.ebsOptimized, LaunchIndex: i, LaunchTime: now,
 			Tags: maps.Clone(l.tags["instance"]), MetadataOptions: l.metadata, PrivateDNSNameOptions: l.dnsName,
@@ -855,18 +954,95 @@ func (s *Server) checkLaunch(rs *regionState, region string, l *launch) (*Image,
 		if ip, err := netip.ParseAddr(l.privateIP); err == nil && !sub.usable(ip) {
 			return nil, nil, nil, invalidValue("Address %s does not fall within the subnet's address range", l.privateIP)
 		}
-		if rs.free(sub) < l.count {
-			return nil, nil, nil, insufficientAddresses(sub.SubnetID)
-		}
-		if !l.publicSet {
+		if !l.publicSet && len(l.secondary) == 0 {
 			l.public = sub.MapPublicIPOnLaunch
 		}
+	}
+	l.zone = cmp.Or(l.zone, region+"a")
+	if sub, ok := rs.subnets[l.subnet]; ok {
+		l.zone = sub.AvailabilityZone
+	}
+	if ni != nil {
+		l.zone = ni.AvailabilityZone
+	}
+	if err := s.checkNetwork(rs, region, l, ni); err != nil {
+		return nil, nil, nil, err
 	}
 	devices, err := l.devicesFor(image)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	return image, devices, ni, nil
+}
+
+// checkNetwork checks l's network interfaces against the network cards of
+// its instance type and the subnets they go in, in l.zone, and fills in each
+// secondary interface's subnet and security groups. ni is the existing
+// interface the launch attaches, if any. The caller holds s.mu.
+func (s *Server) checkNetwork(rs *regionState, region string, l *launch, ni *NetworkInterface) *apiError {
+	t := s.instanceTypes[l.instanceType]
+	efa := 0
+	if primaryType := l.interfaceType; ni != nil && ni.InterfaceType == interfaceTypeEFA || ni == nil && primaryType == interfaceTypeEFA {
+		efa++
+	}
+	perCard := make([]int, max(len(t.NetworkCards), 1))
+	perCard[0]++
+	for _, li := range l.secondary {
+		if li.card >= len(t.NetworkCards) {
+			return invalidValue("Invalid network card index %d. The instance type %s has network cards 0 to %d.", li.card, t.InstanceType, len(t.NetworkCards)-1)
+		}
+		perCard[li.card]++
+		if li.interfaceType == interfaceTypeEFA || li.interfaceType == interfaceTypeEFAOnly {
+			efa++
+		}
+	}
+	for card, n := range perCard {
+		if limit := t.NetworkCards[card].MaximumNetworkInterfaces; n > limit {
+			return clientError("AttachmentLimitExceeded", "The network card %d of instance type %s takes at most %d network interfaces.", card, t.InstanceType, limit)
+		}
+	}
+	switch {
+	case efa > 0 && !t.EFASupported:
+		return clientError("InvalidParameterCombination", "The instance type %s does not support Elastic Fabric Adapter (EFA) network interfaces.", t.InstanceType)
+	case efa > t.MaximumEFAInterfaces:
+		return clientError("InvalidParameterCombination", "The instance type %s takes at most %d EFA network interfaces.", t.InstanceType, t.MaximumEFAInterfaces)
+	}
+	need := map[string]int{}
+	if ni == nil {
+		need[l.subnet] += l.count
+	}
+	for i := range l.secondary {
+		li := &l.secondary[i]
+		li.subnet = cmp.Or(li.subnet, l.subnet)
+		var err *apiError
+		if li.groups, err = rs.groupsFor(li.subnet, li.groups); err != nil {
+			return err
+		}
+		sub, held := rs.subnets[li.subnet]
+		if held && sub.AvailabilityZone != l.zone {
+			return invalidValue("The subnet '%s' is in %s, not %s.", sub.SubnetID, sub.AvailabilityZone, l.zone)
+		}
+		if li.privateIP != "" {
+			if l.count > 1 {
+				return clientError("InvalidParameterCombination", "A network interface ID or private IP address cannot be specified when launching more than one instance.")
+			}
+			if _, taken := s.privateIPs[privateKey(region, li.subnet, li.privateIP)]; taken {
+				return clientError("InvalidIPAddress.InUse", "Address %s is in use.", li.privateIP)
+			}
+			if ip, err := netip.ParseAddr(li.privateIP); held && err == nil && !sub.usable(ip) {
+				return invalidValue("Address %s does not fall within the subnet's address range", li.privateIP)
+			}
+		}
+		if li.interfaceType != interfaceTypeEFAOnly {
+			need[li.subnet] += l.count
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(need)) {
+		if sub, ok := rs.subnets[id]; ok && rs.free(sub) < need[id] {
+			return insufficientAddresses(id)
+		}
+	}
+	return nil
 }
 
 type describeInstancesResponse struct {

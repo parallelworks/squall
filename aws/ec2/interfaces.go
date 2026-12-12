@@ -41,8 +41,13 @@ type NetworkInterface struct {
 	InstanceID   string
 	// DeleteOnTermination is whether terminating the instance deletes the interface.
 	DeleteOnTermination bool
-	// InterfaceType is "interface", the default, or "efa".
+	// InterfaceType is "interface", the default, "efa" or "efa-only". An
+	// efa-only interface has no IP address.
 	InterfaceType string
+	// NetworkCardIndex and DeviceIndex are where the interface is attached
+	// to its instance.
+	NetworkCardIndex int
+	DeviceIndex      int
 }
 
 func (ni *NetworkInterface) clone() NetworkInterface {
@@ -61,7 +66,7 @@ type interfaceXML struct {
 	RequesterManaged   bool            `xml:"requesterManaged"`
 	Status             string          `xml:"status"`
 	MACAddress         string          `xml:"macAddress"`
-	PrivateIPAddress   string          `xml:"privateIpAddress"`
+	PrivateIPAddress   string          `xml:"privateIpAddress,omitempty"`
 	SourceDestCheck    bool            `xml:"sourceDestCheck"`
 	Groups             []groupXML      `xml:"groupSet>item,omitempty"`
 	Attachment         *attachmentXML  `xml:"attachment,omitempty"`
@@ -117,11 +122,16 @@ func (ni *NetworkInterface) xml(a *Address) interfaceXML {
 		out.Groups = append(out.Groups, groupXML{g})
 	}
 	if ni.InstanceID != "" {
-		out.Attachment = &attachmentXML{AttachmentID: ni.AttachmentID, InstanceID: ni.InstanceID, Status: "attached", DeleteOnTermination: ni.DeleteOnTermination}
+		out.Attachment = &attachmentXML{
+			AttachmentID: ni.AttachmentID, InstanceID: ni.InstanceID, DeviceIndex: ni.DeviceIndex, NetworkCardIndex: ni.NetworkCardIndex,
+			Status: "attached", DeleteOnTermination: ni.DeleteOnTermination,
+		}
 	}
 	out.Association = a.association()
 
-	out.PrivateIPAddresses = []privateIPXML{{PrivateIPAddress: ni.PrivateIPAddress, Primary: true, Association: out.Association}}
+	if ni.PrivateIPAddress != "" {
+		out.PrivateIPAddresses = []privateIPXML{{PrivateIPAddress: ni.PrivateIPAddress, Primary: true, Association: out.Association}}
+	}
 	return out
 }
 
@@ -192,8 +202,12 @@ func (s *Server) storeInterface(region string, ni NetworkInterface) (*NetworkInt
 	default:
 		return nil, invalidValue("Invalid network interface status '%s'.", ni.Status)
 	}
-	if ni.InterfaceType != "" && !slices.Contains(interfaceTypes, ni.InterfaceType) {
+	efaOnly := ni.InterfaceType == interfaceTypeEFAOnly
+	switch {
+	case ni.InterfaceType != "" && !efaOnly && !slices.Contains(interfaceTypes, ni.InterfaceType):
 		return nil, invalidValue("Invalid network interface type '%s'.", ni.InterfaceType)
+	case efaOnly && ni.PrivateIPAddress != "":
+		return nil, invalidValue("An efa-only network interface cannot have a private IP address.")
 	}
 	if ni.NetworkInterfaceID != "" && !strings.HasPrefix(ni.NetworkInterfaceID, "eni-") {
 		return nil, invalidValue("Invalid network interface ID '%s'.", ni.NetworkInterfaceID)
@@ -219,7 +233,7 @@ func (s *Server) storeInterface(region string, ni NetworkInterface) (*NetworkInt
 			return nil, clientError("InvalidIPAddress.InUse", "The specified address %s is already in use.", ni.PrivateIPAddress)
 		}
 	}
-	if sub != nil && ni.PrivateIPAddress == "" {
+	if sub != nil && ni.PrivateIPAddress == "" && !efaOnly {
 		ip, ok := s.allocateInSubnet(sub)
 		if !ok {
 			return nil, insufficientAddresses(sub.SubnetID)
@@ -229,10 +243,12 @@ func (s *Server) storeInterface(region string, ni NetworkInterface) (*NetworkInt
 	if old, ok := rs.interfaces[ni.NetworkInterfaceID]; ok {
 		delete(s.privateIPs, privateKey(region, old.SubnetID, old.PrivateIPAddress))
 	}
-	if ni.PrivateIPAddress == "" {
+	if ni.PrivateIPAddress == "" && !efaOnly {
 		ni.PrivateIPAddress = s.allocatePrivate(region, ni.SubnetID)
 	}
-	s.privateIPs[privateKey(region, ni.SubnetID, ni.PrivateIPAddress)] = ni.NetworkInterfaceID
+	if !efaOnly {
+		s.privateIPs[privateKey(region, ni.SubnetID, ni.PrivateIPAddress)] = ni.NetworkInterfaceID
+	}
 	ni.Region = region
 	if ni.AvailabilityZone == "" {
 		ni.AvailabilityZone = region + "a"

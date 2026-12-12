@@ -364,12 +364,12 @@ func addrOffset(base, ip netip.Addr) uint32 {
 		(uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]))
 }
 
-// free returns how many of the subnet's addresses no interface holds. The
-// caller holds s.mu.
+// free returns how many of the subnet's addresses no interface holds. An
+// efa-only interface holds none. The caller holds s.mu.
 func (rs *regionState) free(sub *Subnet) int {
 	n := 1<<(32-sub.prefix().Bits()) - reservedAddresses
 	for _, ni := range rs.interfaces {
-		if ni.SubnetID == sub.SubnetID {
+		if ni.SubnetID == sub.SubnetID && ni.InterfaceType != interfaceTypeEFAOnly {
 			n--
 		}
 	}
