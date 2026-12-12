@@ -26,14 +26,17 @@
 //     a signature over the date, (request-target) and host, and for a POST,
 //     PUT or PATCH over x-content-sha256, content-length and content-type,
 //     made with an RSA key registered for the keyId's tenancy, user and
-//     fingerprint. Any other request answers 401 NotAuthenticated. The Date
-//     header is not checked against the clock.
+//     fingerprint. Any other request, to an operation the server serves or
+//     not, answers 401 NotAuthenticated. The Date header is not checked
+//     against the server's clock, where OCI refuses one more than five
+//     minutes off.
 //   - One tenancy, [WithTenancy], is served, in one region, [WithRegion],
-//     us-ashburn-1 by default, whose availability domains are
-//     Sqll:US-ASHBURN-AD-1 to -3 unless [WithAvailabilityDomains] names
-//     others. The tenancy is the root compartment; [WithCompartment] adds
-//     others below it. A list in a compartment that does not exist answers
-//     404 NotAuthorizedOrNotFound. The home region is not modeled.
+//     us-ashburn-1 by default, whose availability domains are three named as
+//     OCI names them, such as Sqll:US-ASHBURN-AD-1 to -3 in us-ashburn-1,
+//     unless [WithAvailabilityDomains] names others. The tenancy is the root
+//     compartment; [WithCompartment] adds others below it. A list in a
+//     compartment that does not exist answers 404 NotAuthorizedOrNotFound.
+//     The home region is not modeled.
 //   - Tag namespaces and their tag definitions are those [WithTagNamespace]
 //     adds; they cannot be created through the API. A defined tag that names
 //     a namespace or key that does not exist, or one that is retired, makes

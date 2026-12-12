@@ -1,8 +1,11 @@
 package oci_test
 
 import (
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -52,6 +55,19 @@ func TestSignaturesVerify(t *testing.T) {
 	if rec := sign(key, id, nil); rec.Code != http.StatusOK || got.User != "ocid1.user.oc1..u" || rec.Header().Get("opc-request-id") == "" {
 		t.Fatalf("signed = %d %s %+v", rec.Code, rec.Body, got)
 	}
+	for _, signed := range []bool{false, true} {
+		r := httptest.NewRequest(http.MethodGet, "/v/unserved", nil)
+		if signed {
+			if err := oci.Sign(r, id, key); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec := httptest.NewRecorder()
+		svc.ServeHTTP(rec, r)
+		if want := map[bool]int{false: http.StatusUnauthorized, true: http.StatusNotFound}[signed]; rec.Code != want {
+			t.Errorf("an unserved path, signed %v = %d, want %d", signed, rec.Code, want)
+		}
+	}
 	for name, tc := range map[string]struct {
 		key    *rsa.PrivateKey
 		keyID  string
@@ -65,15 +81,78 @@ func TestSignaturesVerify(t *testing.T) {
 		"a changed date":      {key, id, func(r *http.Request) { r.Header.Set("Date", "Mon, 01 Jan 2024 00:00:00 GMT") }},
 		"no authorization":    {key, id, func(r *http.Request) { r.Header.Del("Authorization") }},
 		"basic authorization": {key, id, func(r *http.Request) { r.Header.Set("Authorization", "Basic Zm9vOmJhcg==") }},
-		"an unsigned body": {key, id, func(r *http.Request) {
-			r.Header.Set("Authorization", strings.Replace(r.Header.Get("Authorization"), " content-length content-type x-content-sha256", "", 1))
-		}},
 	} {
 		rec := sign(tc.key, tc.keyID, tc.tamper)
 		var body map[string]string
 		_ = json.Unmarshal(rec.Body.Bytes(), &body)
 		if rec.Code != http.StatusUnauthorized || body["code"] != "NotAuthenticated" {
 			t.Errorf("%s = %d %s, want 401 NotAuthenticated", name, rec.Code, rec.Body)
+		}
+	}
+}
+
+// signOver signs r with key over exactly headers, which a valid signature
+// of OCI's needs not be.
+func signOver(t *testing.T, r *http.Request, keyID string, key *rsa.PrivateKey, headers ...string) {
+	t.Helper()
+	r.Header.Set("Date", time.Now().UTC().Format(http.TimeFormat))
+	lines := make([]string, len(headers))
+	for i, h := range headers {
+		v := r.Header.Get(h)
+		switch h {
+		case "(request-target)":
+			v = strings.ToLower(r.Method) + " " + r.URL.RequestURI()
+		case "host":
+			v = r.Host
+		}
+		lines[i] = h + ": " + v
+	}
+	digest := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Authorization", fmt.Sprintf(`Signature version="1",headers="%s",keyId="%s",algorithm="rsa-sha256",signature="%s"`,
+		strings.Join(headers, " "), keyID, base64.StdEncoding.EncodeToString(sig)))
+}
+
+func TestSignaturesMustCoverWhatOCIRequires(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := oci.KeyID("ocid1.tenancy.oc1..t", "ocid1.user.oc1..u", oci.Fingerprint(&key.PublicKey))
+	svc := oci.NewService("/v/", nil, keys{id: &key.PublicKey}, time.Now)
+	ok := func(*oci.Call) (oci.Reply, *oci.Error) {
+		return oci.Reply{Status: http.StatusOK, Body: map[string]string{}}, nil
+	}
+	svc.Handle(
+		oci.Route{Pattern: "GET /v/things", Method: "test.things.list", Handle: ok},
+		oci.Route{Pattern: "POST /v/things", Method: "test.things.create", Handle: ok},
+		oci.Route{Pattern: "PUT /v/things/{id}", Method: "test.things.put", Handle: ok, BodyUnsigned: true},
+	)
+	for _, tc := range []struct {
+		name, method, path string
+		headers            []string
+		want               int
+	}{
+		{"a get over date, target and host", http.MethodGet, "/v/things", []string{"date", "(request-target)", "host"}, http.StatusOK},
+		{"a get over the date alone", http.MethodGet, "/v/things", []string{"date"}, http.StatusUnauthorized},
+		{"a get without the host", http.MethodGet, "/v/things", []string{"date", "(request-target)"}, http.StatusUnauthorized},
+		{"a post without its body", http.MethodPost, "/v/things", []string{"date", "(request-target)", "host"}, http.StatusUnauthorized},
+		{"a post without its content type", http.MethodPost, "/v/things", []string{"date", "(request-target)", "host", "content-length", "x-content-sha256"}, http.StatusUnauthorized},
+		{"an upload without its body", http.MethodPut, "/v/things/a", []string{"date", "(request-target)", "host"}, http.StatusOK},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{"x":1}`))
+		sum := sha256.Sum256([]byte(`{"x":1}`))
+		r.Header.Set("x-content-sha256", base64.StdEncoding.EncodeToString(sum[:]))
+		r.Header.Set("Content-Length", "7")
+		r.Header.Set("Content-Type", "application/json")
+		signOver(t, r, id, key, tc.headers...)
+		rec := httptest.NewRecorder()
+		svc.ServeHTTP(rec, r)
+		if rec.Code != tc.want {
+			t.Errorf("%s = %d %s, want %d", tc.name, rec.Code, rec.Body, tc.want)
 		}
 	}
 }

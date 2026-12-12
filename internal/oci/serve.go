@@ -54,9 +54,23 @@ type recorded struct {
 
 // NewService returns a service whose call resources are their paths below
 // prefix, such as "/20160918/". With keys nil, signatures are not checked.
+// A call to a path no route serves answers 404 once it is authenticated.
 func NewService(prefix string, faults *fault.Injector, keys Keys, now func() time.Time) *Service {
 	s := &Service{mux: http.NewServeMux(), prefix: prefix, faults: faults, keys: keys, now: now, maxBody: defaultMaxBody, tokens: map[string]retryEntry{}}
-	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { WriteError(w, Unimplemented(r)) })
+	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if s.keys != nil {
+			body, err := io.ReadAll(io.LimitReader(r.Body, s.maxBody))
+			if err != nil {
+				WriteError(w, CannotParseRequest("Reading the request body: %v", err))
+				return
+			}
+			if _, aerr := s.authenticate(r, body, true); aerr != nil {
+				WriteError(w, aerr)
+				return
+			}
+		}
+		WriteError(w, Unimplemented(r))
+	})
 	return s
 }
 
