@@ -1,6 +1,7 @@
 package access
 
 import (
+	"slices"
 	"sync"
 	"testing"
 )
@@ -127,5 +128,25 @@ func TestGrantsRecordsNothing(t *testing.T) {
 	var none *Policy
 	if !none.Grants("anything") {
 		t.Error("a nil policy does not grant everything")
+	}
+}
+
+func TestPermissionsListsTheGrants(t *testing.T) {
+	grants := []string{"compute.instances.*", "compute.disks.get"}
+	p := Allow(grants...)
+	got := p.Permissions()
+	if !slices.Equal(got, grants) {
+		t.Fatalf("Permissions = %v, want %v", got, grants)
+	}
+	got[0] = "changed"
+	if !p.Grants("compute.instances.get") {
+		t.Error("changing what Permissions returned changed the policy")
+	}
+	if len(p.Used()) != 0 {
+		t.Errorf("Permissions recorded use %v", p.Used())
+	}
+	var none *Policy
+	if none.Permissions() != nil {
+		t.Error("a nil policy lists permissions")
 	}
 }

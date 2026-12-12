@@ -370,7 +370,7 @@ func (s *Server) listDeployments(c *call) (*reply, *apiError) {
 	}
 	prefix := key(account.id) + "/"
 	items := slices.DeleteFunc(s.listed(c, deploymentKind), func(res *resource) bool { return !strings.HasPrefix(key(res.id), prefix) })
-	return ok(listBody(items, func(res *resource) any { return renderDeployment(res) })), nil
+	return s.pageResources(c, items, func(res *resource) any { return renderDeployment(res) })
 }
 
 // deleteDeployment deletes the deployment at once, as Azure answers 200.
@@ -420,7 +420,7 @@ func (s *Server) listModelCapacities(c *call) (*reply, *apiError) {
 	slices.SortFunc(items, func(a, b ModelCapacity) int {
 		return cmp.Or(cmp.Compare(a.Location, b.Location), cmp.Compare(a.SKU, b.SKU), cmp.Compare(a.Version, b.Version))
 	})
-	return ok(listBody(items, func(mc ModelCapacity) any {
+	return pageFixed(s, c, items, func(mc ModelCapacity) any {
 		model := mc.Format + "." + mc.Name + "." + mc.Version
 		return map[string]any{
 			"id":       "/subscriptions/" + c.val("sub") + cognitive + "/locations/" + mc.Location + "/models/" + model + "/skuCapacities/" + mc.SKU,
@@ -432,7 +432,7 @@ func (s *Server) listModelCapacities(c *call) (*reply, *apiError) {
 				"model": map[string]any{"format": mc.Format, "name": mc.Name, "version": mc.Version},
 			},
 		}
-	})), nil
+	})
 }
 
 // stateOperation answers a poll of an Azure-AsyncOperation URL whose status

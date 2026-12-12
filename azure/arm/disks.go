@@ -572,7 +572,7 @@ func (s *Server) listDisks(k *kind) handler {
 		if err := s.readableGroup(c); err != nil {
 			return nil, err
 		}
-		return ok(listBody(s.listed(c, k), func(res *resource) any { return s.renderDisk(res) })), nil
+		return s.pageResources(c, s.listed(c, k), func(res *resource) any { return s.renderDisk(res) })
 	}
 }
 

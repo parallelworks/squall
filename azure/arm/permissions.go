@@ -82,6 +82,12 @@ var linkedActions = map[string][]link{
 	"Microsoft.Compute/snapshots/write": {
 		linkAt(diskAccess, "properties.creationData.sourceResourceId"),
 	},
+	"Microsoft.Resources/subscriptions/resourceGroups/moveResources/action": {
+		linkAt("Microsoft.Resources/subscriptions/resourceGroups/write", "targetResourceGroup"),
+	},
+	"Microsoft.Resources/subscriptions/resourceGroups/validateMoveResources/action": {
+		linkAt("Microsoft.Resources/subscriptions/resourceGroups/write", "targetResourceGroup"),
+	},
 }
 
 // imageRead stands for the read action on an image ID, which depends on whether it names a managed image or a gallery image version.
@@ -120,7 +126,7 @@ func needs(rt *route, r *http.Request) (string, []scoped) {
 		action = a
 	}
 	links := linkedActions[action]
-	if len(links) == 0 || r.Method != http.MethodPut {
+	if len(links) == 0 || r.Method != http.MethodPut && r.Method != http.MethodPost {
 		return action, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
