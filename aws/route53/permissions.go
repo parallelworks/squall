@@ -14,13 +14,15 @@ func WithPolicy(p *access.Policy) Option {
 	return func(s *Server) { s.policy = p }
 }
 
-// needs returns the IAM actions a call to op needs, from the Route 53
-// permissions reference for private hosted zones.
-func needs(op string) []string {
+// needs returns the IAM actions c, a call to op, needs, from the Route 53
+// permissions reference.
+func needs(op string, c *call) []string {
 	perms := []string{"route53:" + op}
 	switch op {
 	case "CreateHostedZone":
-		perms = append(perms, "route53:AssociateVPCWithHostedZone", "ec2:DescribeVpcs")
+		if in, ok := peekCreate(c); !ok || in.VPC != nil {
+			perms = append(perms, "route53:AssociateVPCWithHostedZone", "ec2:DescribeVpcs")
+		}
 	case "AssociateVPCWithHostedZone", "DisassociateVPCFromHostedZone":
 		perms = append(perms, "ec2:DescribeVpcs")
 	}
