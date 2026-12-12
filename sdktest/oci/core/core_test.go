@@ -417,7 +417,7 @@ func tick() func() time.Time {
 	}
 }
 
-func TestARetriedLaunchAdoptsTheInstanceItsTokenMade(t *testing.T) {
+func TestARetriedLaunchGetsTheInstanceItsTokenMade(t *testing.T) {
 	faults := fault.New().Add(fault.Rule{Method: "core.instances.launch", Nth: 1, Fault: fault.LoseResponse()})
 	c := setup(t, ocienv.Options{Core: []ocicore.Option{ocicore.WithFaults(faults)}})
 	b := buildNetwork(t, c, "net1", "10.0.0.0/16", nil)
