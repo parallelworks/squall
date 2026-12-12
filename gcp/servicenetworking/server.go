@@ -522,3 +522,20 @@ func (s *Server) Connections() []Connection {
 	}
 	return out
 }
+
+// LookupConnection returns the connection on network,
+// projects/{project}/global/networks/{network} with the project by number or
+// ID.
+func (s *Server) LookupConnection(network string) (Connection, bool) {
+	n, err := s.parseNetwork("network", network)
+	if err != nil {
+		return Connection{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.connections[n.key()]
+	if !ok {
+		return Connection{}, false
+	}
+	return c.clone(), true
+}

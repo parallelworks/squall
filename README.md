@@ -30,6 +30,7 @@ failure replays from its seed.
 | [`azure/graph`](https://pkg.go.dev/github.com/parallelworks/squall/azure/graph) | Microsoft Graph: the organization (list), a directory's domains (list) and users (create with Microsoft Entra's name and password rules, get by ID or user principal name, delete, permanently delete once deleted), with application permissions checked as Graph documents them. |
 | [`gcp/bigquery`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/bigquery) | BigQuery: datasets (insert with the API's ID and label rules, get, list with pages, patch friendly name, description and labels with etag checks, delete refusing a dataset that holds tables unless `deleteContents`), optionally refused in a project where a `gcp/serviceusage` server has not enabled the API. |
 | [`gcp/compute`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/compute) | Compute Engine: instances (bulkInsert, insert, get, list, aggregatedList, delete, stop, start, setLabels, setMachineType, addAccessConfig, attachDisk, detachDisk), disks (get, list, aggregatedList, insert, delete), snapshots (insert, get, list, delete), zones, regional addresses (get, list, insert, delete, setLabels), resource policies, instance templates, routes, custom mode VPC networks with their default route, subnetworks with secondary ranges, routers with Cloud NAT (insert, get, patch, delete, list, aggregatedList), firewalls, global addresses including ranges for private services access, and zone, region and global operations (get, wait). |
+| [`gcp/filestore`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/filestore) | Filestore: instances (create with the API's tier, capacity, ID, file share, NFS export and network rules, get, list in a location or every location with pages, delete) that end in `ERROR` when their create fails, with blocks of addresses on their network that do not overlap, optionally checked against a `gcp/compute` server's networks and peered there, required to have a `gcp/servicenetworking` connection for private services access, and refused in a project where a `gcp/serviceusage` server has not enabled the API, and their long-running operations (get, list, delete, cancel). |
 | [`gcp/lustre`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/lustre) | Managed Lustre: instances (create with the API's capacity, tier, ID, filesystem, root squash and maintenance rules, get, list with filters on name, state, filesystem, network, description and labels, patch labels, description, gkeSupportEnabled and capacity, delete) and their long-running operations (get, list, delete, cancel). |
 | [`gcp/resourcemanager`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/resourcemanager) | Cloud Resource Manager: projects (get by ID or number, getIamPolicy, setIamPolicy with etag checks, testIamPermissions answered from the server's access policy), seeded by the test. |
 | [`gcp/servicenetworking`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/servicenetworking) | Service Networking: private service connections (create, list by network, patch with force, deleteConnection), checked against a `gcp/compute` server's networks and allocated ranges and peering the network there, and their long-running operations (get). |
@@ -227,6 +228,39 @@ For Managed Lustre:
   messages are the stand-in's own.
 - Fault method names are the API's method IDs, such as
   `lustre.projects.locations.instances.create`, and a rule's `Resource` is the
+  path below `/v1/`, for a create the instance it makes.
+
+For Filestore:
+
+- Creates and deletes finish before the call that makes them returns, so the
+  SDK's `Wait` returns at once. `WithSettleAfter(n)` keeps the instance
+  `CREATING` or `DELETING`, with its operation not done, for `n` more reads of
+  it or its operation, or until the test calls `Settle`. A create whose
+  operation fails, as `fault.FailOperation` makes it, leaves the instance in
+  `ERROR` until it is deleted.
+- Tiers and capacities follow the instance creation guide, from `BASIC_HDD`'s
+  1 TiB to `ZONAL`'s 100 TiB in each tier's steps, and a tier is required.
+  Instance IDs, labels, the one file share and its NFS export options, and the
+  one network are checked as the API documents them; unset modes read back as
+  the API's defaults. `performanceConfig`, replication, tags, deletion
+  protection, Private Service Connect and restoring from a backup are rejected
+  with 400, so a `ZONAL` or `REGIONAL` instance below 1 TiB cannot be made.
+  Updates, snapshots and backups answer 404.
+- Each instance takes a block of addresses on its network (a /29 on a basic
+  tier, a /24 on `HIGH_SCALE_SSD` and a /26 on others), and its address is the
+  block's third. With `DIRECT_PEERING` the block is the `reservedIpRange` the
+  request gives or a free one in 10.0.0.0/8; with `PRIVATE_SERVICE_ACCESS` the
+  request names an allocated range, and the instance reads back the block it
+  took from it. `WithCompute` checks the network exists, keeps a block off its
+  subnetworks and allocated ranges, and peers it while a `DIRECT_PEERING`
+  instance uses it. `WithServiceNetworking` requires a private services access
+  connection holding the named range. A create those checks rule out ends its
+  operation in `FAILED_PRECONDITION` and leaves no instance.
+- `WithServiceUsage` refuses calls in a project where a `gcp/serviceusage`
+  server has not enabled `file.googleapis.com`, with 403 `SERVICE_DISABLED`.
+- List takes no filter, which it rejects with 400; lists are ordered by name.
+  Fault method names are the API's method IDs, such as
+  `file.projects.locations.instances.create`, and a rule's `Resource` is the
   path below `/v1/`, for a create the instance it makes.
 
 For Amazon EC2:

@@ -136,6 +136,7 @@ var defaultCatalog = map[string]string{
 	"cloudresourcemanager.googleapis.com": "Cloud Resource Manager API",
 	"compute.googleapis.com":              "Compute Engine API",
 	"container.googleapis.com":            "Kubernetes Engine API",
+	"file.googleapis.com":                 "Cloud Filestore API",
 	"iam.googleapis.com":                  "Identity and Access Management (IAM) API",
 	"logging.googleapis.com":              "Cloud Logging API",
 	"lustre.googleapis.com":               "Google Cloud Managed Lustre API",

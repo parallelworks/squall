@@ -7,6 +7,7 @@ toolchain go1.27.4
 require (
 	cloud.google.com/go/bigquery v1.86.4
 	cloud.google.com/go/compute v1.75.0
+	cloud.google.com/go/filestore v1.18.1
 	cloud.google.com/go/iam v1.15.1
 	cloud.google.com/go/longrunning v1.5.0
 	cloud.google.com/go/lustre v1.3.1
