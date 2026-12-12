@@ -138,7 +138,7 @@ type instanceXML struct {
 	StateReason        *stateReasonXML          `xml:"stateReason,omitempty"`
 	Architecture       string                   `xml:"architecture"`
 	RootDeviceType     string                   `xml:"rootDeviceType"`
-	RootDeviceName     string                   `xml:"rootDeviceName"`
+	RootDeviceName     string                   `xml:"rootDeviceName,omitempty"`
 	BlockDevices       []instanceBlockDeviceXML `xml:"blockDeviceMapping>item"`
 	VirtualizationType string                   `xml:"virtualizationType"`
 	ClientToken        string                   `xml:"clientToken"`
@@ -444,18 +444,21 @@ type launch struct {
 	count                   int
 	subnet, privateIP       string
 	interfaceID, desc       string
-	groups                  []string
+	groups, groupNames      []string
 	public, deleteInterface bool
-	zone, group, groupID    string
-	devices                 []deviceOverride
-	userData, keyName       string
-	ebsOptimized            bool
-	tags                    map[string]map[string]string
-	token                   string
-	interfaceType           string
-	metadata                MetadataOptions
-	dnsName                 PrivateDNSNameOptions
-	cpu                     CPUOptions
+	// publicSet is whether the launch says whether to assign a public IP
+	// address, rather than leaving it to the subnet.
+	publicSet            bool
+	zone, group, groupID string
+	devices              []deviceOverride
+	userData, keyName    string
+	ebsOptimized         bool
+	tags                 map[string]map[string]string
+	token                string
+	interfaceType        string
+	metadata             MetadataOptions
+	dnsName              PrivateDNSNameOptions
+	cpu                  CPUOptions
 }
 
 // deviceOverride is a RunInstances block device mapping; the set fields say
@@ -503,6 +506,7 @@ func parseLaunch(p *params) (*launch, *apiError) {
 		return nil, invalidValue("Invalid value '%d' for minCount. Must be between 1 and maxCount (%d).", minCount, l.count)
 	}
 	l.subnet, l.privateIP, l.groups = p.get("SubnetId"), p.get("PrivateIpAddress"), p.list("SecurityGroupId")
+	l.groupNames = p.list("SecurityGroup")
 	if err := l.readInterface(p); err != nil {
 		return nil, err
 	}
@@ -559,7 +563,7 @@ func (l *launch) readInterface(p *params) *apiError {
 	switch {
 	case l.subnet != "":
 		return clientError("InvalidParameterCombination", "Network interfaces and an instance-level subnet ID may not be specified on the same request")
-	case len(l.groups) > 0:
+	case len(l.groups) > 0 || len(l.groupNames) > 0:
 		return clientError("InvalidParameterCombination", "Network interfaces and an instance-level security groups may not be specified on the same request")
 	case l.privateIP != "":
 		return clientError("InvalidParameterCombination", "Network interfaces and an instance-level private IP address may not be specified on the same request")
@@ -588,6 +592,7 @@ func (l *launch) readInterface(p *params) *apiError {
 	if card != 0 {
 		return invalidValue("Invalid network card index %d. The primary network interface must be assigned to network card index 0.", card)
 	}
+	l.publicSet = p.values.Has(n + "AssociatePublicIpAddress")
 	if l.public, err = p.bool(n+"AssociatePublicIpAddress", false); err != nil {
 		return err
 	}
@@ -818,11 +823,25 @@ func (s *Server) checkLaunch(rs *regionState, region string, l *launch) (*Image,
 			return nil, nil, nil, clientError("InvalidParameterCombination", "The network interface '%s' is in %s, not %s.", ni.NetworkInterfaceID, ni.AvailabilityZone, l.zone)
 		}
 	case l.subnet == "":
-		return nil, nil, nil, clientError("VPCIdNotSpecified", "No default VPC for this user. GroupName is only supported for EC2-Classic and default VPC.")
-	case l.privateIP != "":
+		sub, err := rs.defaultSubnet(s.availabilityZones(region), l.zone)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		l.subnet = sub.SubnetID
+	case len(l.groupNames) > 0:
+		return nil, nil, nil, clientError("InvalidParameterCombination", "The parameter groupName cannot be used with the parameter subnet")
+	}
+	if ni == nil && l.privateIP != "" {
 		if _, taken := s.privateIPs[privateKey(region, l.subnet, l.privateIP)]; taken {
 			return nil, nil, nil, clientError("InvalidIPAddress.InUse", "Address %s is in use.", l.privateIP)
 		}
+	}
+	if len(l.groupNames) > 0 {
+		named, err := rs.groupsNamed(l.groupNames)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		l.groups = append(l.groups, named...)
 	}
 	if ni == nil {
 		if l.groups, err = rs.groupsFor(l.subnet, l.groups); err != nil {
@@ -838,6 +857,9 @@ func (s *Server) checkLaunch(rs *regionState, region string, l *launch) (*Image,
 		}
 		if rs.free(sub) < l.count {
 			return nil, nil, nil, insufficientAddresses(sub.SubnetID)
+		}
+		if !l.publicSet {
+			l.public = sub.MapPublicIPOnLaunch
 		}
 	}
 	devices, err := l.devicesFor(image)

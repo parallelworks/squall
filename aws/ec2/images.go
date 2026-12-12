@@ -29,8 +29,12 @@ type Image struct {
 	Description string
 	// Architecture is "x86_64" unless set.
 	Architecture string
-	// RootDeviceName is "/dev/xvda" unless set.
+	// RootDeviceName is "/dev/xvda" unless set or NoRootDeviceName is.
 	RootDeviceName string
+	// NoRootDeviceName leaves RootDeviceName unset, as some instance-store
+	// and malformed images have it, so DescribeImages leaves it out. Such an
+	// image has no volumes unless BlockDeviceMappings sets them.
+	NoRootDeviceName bool
 	// BlockDeviceMappings are the volumes an instance launches with. Unless
 	// set, the image has an 8 GiB gp3 root volume deleted on termination.
 	BlockDeviceMappings []BlockDeviceMapping
@@ -91,7 +95,7 @@ type imageXML struct {
 	Name                string                  `xml:"name"`
 	Description         string                  `xml:"description,omitempty"`
 	RootDeviceType      string                  `xml:"rootDeviceType"`
-	RootDeviceName      string                  `xml:"rootDeviceName"`
+	RootDeviceName      string                  `xml:"rootDeviceName,omitempty"`
 	BlockDeviceMappings []blockDeviceMappingXML `xml:"blockDeviceMapping>item"`
 	VirtualizationType  string                  `xml:"virtualizationType"`
 	Tags                []tagXML                `xml:"tagSet>item,omitempty"`
@@ -275,10 +279,14 @@ func (s *Server) storeImage(region string, img Image) (Image, *apiError) {
 	if err := validateTags(img.Tags); err != nil {
 		return Image{}, err
 	}
-	if img.RootDeviceName == "" {
+	switch {
+	case img.NoRootDeviceName && img.RootDeviceName != "":
+		return Image{}, invalidValue("An image with NoRootDeviceName cannot have the root device name '%s'.", img.RootDeviceName)
+	case img.NoRootDeviceName:
+	case img.RootDeviceName == "":
 		img.RootDeviceName = defaultRootDevice
 	}
-	if len(img.BlockDeviceMappings) == 0 {
+	if len(img.BlockDeviceMappings) == 0 && img.RootDeviceName != "" {
 		img.BlockDeviceMappings = []BlockDeviceMapping{{
 			DeviceName: img.RootDeviceName, SnapshotID: s.newID("snap"), VolumeSize: defaultVolumeSize, DeleteOnTermination: true,
 		}}

@@ -34,7 +34,9 @@ type VPC struct {
 	InstanceTenancy    string
 	EnableDNSSupport   bool
 	EnableDNSHostnames bool
-	Tags               map[string]string
+	// IsDefault marks the region's default VPC. The server sets it.
+	IsDefault bool
+	Tags      map[string]string
 }
 
 func (v *VPC) clone() VPC {
@@ -68,7 +70,7 @@ func (v *VPC) xml(state string) vpcXML {
 	return vpcXML{
 		VPCID: v.VPCID, State: state, CIDRBlock: v.CIDRBlock,
 		CIDRAssociations: []cidrAssociationXML{{v.CIDRAssociationID, v.CIDRBlock, cidrStateXML{"associated"}}},
-		DHCPOptionsID:    v.DHCPOptionsID, InstanceTenancy: v.InstanceTenancy, Tags: tagSet(v.Tags),
+		DHCPOptionsID:    v.DHCPOptionsID, InstanceTenancy: v.InstanceTenancy, IsDefault: v.IsDefault, Tags: tagSet(v.Tags),
 	}
 }
 
@@ -88,7 +90,7 @@ func vpcFields(_ *regionState, v *VPC) func(string) ([]string, bool) {
 		case "instance-tenancy":
 			return one(v.InstanceTenancy), true
 		case "is-default":
-			return []string{"false"}, true
+			return []string{strconv.FormatBool(v.IsDefault)}, true
 		case "state":
 			return []string{statusAvailable}, true
 		}
@@ -328,7 +330,13 @@ type Subnet struct {
 	CIDRBlock          string
 	AvailabilityZone   string
 	AvailabilityZoneID string
-	Tags               map[string]string
+	// DefaultForAZ marks the default VPC's subnet for its zone. The server
+	// sets it.
+	DefaultForAZ bool
+	// MapPublicIPOnLaunch gives an instance launched with a new interface in
+	// the subnet a public IP address, unless the launch says otherwise.
+	MapPublicIPOnLaunch bool
+	Tags                map[string]string
 }
 
 func (sub *Subnet) clone() Subnet {
@@ -369,24 +377,28 @@ func (rs *regionState) free(sub *Subnet) int {
 }
 
 type subnetXML struct {
-	SubnetID                string   `xml:"subnetId"`
-	SubnetArn               string   `xml:"subnetArn"`
-	State                   string   `xml:"state"`
-	VPCID                   string   `xml:"vpcId"`
-	CIDRBlock               string   `xml:"cidrBlock"`
-	AvailableIPAddressCount int      `xml:"availableIpAddressCount"`
-	AvailabilityZone        string   `xml:"availabilityZone"`
-	AvailabilityZoneID      string   `xml:"availabilityZoneId"`
-	DefaultForAZ            bool     `xml:"defaultForAz"`
-	MapPublicIPOnLaunch     bool     `xml:"mapPublicIpOnLaunch"`
-	Tags                    []tagXML `xml:"tagSet>item,omitempty"`
+	SubnetID                    string   `xml:"subnetId"`
+	SubnetArn                   string   `xml:"subnetArn"`
+	State                       string   `xml:"state"`
+	VPCID                       string   `xml:"vpcId"`
+	CIDRBlock                   string   `xml:"cidrBlock"`
+	AvailableIPAddressCount     int      `xml:"availableIpAddressCount"`
+	AvailabilityZone            string   `xml:"availabilityZone"`
+	AvailabilityZoneID          string   `xml:"availabilityZoneId"`
+	DefaultForAZ                bool     `xml:"defaultForAz"`
+	MapPublicIPOnLaunch         bool     `xml:"mapPublicIpOnLaunch"`
+	AssignIPv6AddressOnCreation bool     `xml:"assignIpv6AddressOnCreation"`
+	EnableDNS64                 bool     `xml:"enableDns64"`
+	Tags                        []tagXML `xml:"tagSet>item,omitempty"`
 }
 
 func (rs *regionState) subnetXML(sub *Subnet) subnetXML {
 	return subnetXML{
 		SubnetID: sub.SubnetID, SubnetArn: "arn:aws:ec2:" + sub.Region + "::subnet/" + sub.SubnetID, State: statusAvailable,
 		VPCID: sub.VPCID, CIDRBlock: sub.CIDRBlock, AvailableIPAddressCount: rs.free(sub),
-		AvailabilityZone: sub.AvailabilityZone, AvailabilityZoneID: sub.AvailabilityZoneID, Tags: tagSet(sub.Tags),
+		AvailabilityZone: sub.AvailabilityZone, AvailabilityZoneID: sub.AvailabilityZoneID,
+		DefaultForAZ: sub.DefaultForAZ, MapPublicIPOnLaunch: sub.MapPublicIPOnLaunch,
+		Tags: tagSet(sub.Tags),
 	}
 }
 
@@ -408,7 +420,11 @@ func subnetFields(rs *regionState, sub *Subnet) func(string) ([]string, bool) {
 				return nil, true
 			}
 			return []string{strconv.Itoa(rs.free(sub))}, true
-		case "default-for-az", "defaultForAz", "map-public-ip-on-launch":
+		case "default-for-az", "defaultForAz":
+			return []string{strconv.FormatBool(sub.DefaultForAZ)}, true
+		case "map-public-ip-on-launch":
+			return []string{strconv.FormatBool(sub.MapPublicIPOnLaunch)}, true
+		case "enable-dns64", "ipv6-native":
 			return []string{"false"}, true
 		case "state":
 			return []string{statusAvailable}, true
@@ -535,6 +551,47 @@ func (s *Server) deleteSubnet(c *call) (response, *apiError) {
 		rt.Associations = slices.DeleteFunc(rt.Associations, func(a RouteTableAssociation) bool { return a.SubnetID == id })
 	}
 	delete(rs.subnets, id)
+	return &returnResponse{Return: true}, nil
+}
+
+func (s *Server) modifySubnetAttribute(c *call) (response, *apiError) {
+	id, err := c.p.required("SubnetId")
+	if err != nil {
+		return nil, err
+	}
+	hasPublic, hasIPv6 := c.p.values.Has("MapPublicIpOnLaunch.Value"), c.p.values.Has("AssignIpv6AddressOnCreation.Value")
+	public, err := c.p.bool("MapPublicIpOnLaunch.Value", false)
+	if err != nil {
+		return nil, err
+	}
+	ipv6, err := c.p.bool("AssignIpv6AddressOnCreation.Value", false)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case hasPublic && hasIPv6:
+		return nil, clientError("InvalidParameterCombination", "Fields for multiple attribute types specified: mapPublicIpOnLaunch, assignIpv6AddressOnCreation")
+	case !hasPublic && !hasIPv6:
+		if err := c.p.done(); err != nil {
+			return nil, err
+		}
+		return nil, missing("MapPublicIpOnLaunch")
+	}
+	if err := c.p.done(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sub, err := s.lookupRegion(c.region).subnet(id)
+	if err != nil {
+		return nil, err
+	}
+	if ipv6 {
+		return nil, invalidValue("Invalid value 'true' for assignIpv6AddressOnCreation. Cannot set assignIpv6AddressOnCreation to true unless the subnet (%s) has an IPv6 CIDR block associated with it.", id)
+	}
+	if hasPublic {
+		sub.MapPublicIPOnLaunch = public
+	}
 	return &returnResponse{Return: true}, nil
 }
 

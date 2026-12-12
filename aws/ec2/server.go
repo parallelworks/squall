@@ -285,8 +285,12 @@ type Server struct {
 	addressLimit int
 	settleAfter  int
 	zones        map[string][]string
-	actions      map[string]action
-	requests     atomic.Uint64
+	// allDefaultVPCs gives every region a default VPC, and defaultVPCRegions
+	// the regions it names.
+	allDefaultVPCs    bool
+	defaultVPCRegions map[string]bool
+	actions           map[string]action
+	requests          atomic.Uint64
 
 	mu            sync.Mutex
 	nextID        uint64
@@ -403,6 +407,8 @@ func New(opts ...Option) *Server {
 		"CreateSubnet":              {createTarget(s, "subnet", "", subnetsOf), s.createSubnet},
 		"DescribeSubnets":           {collection("subnets"), s.describeSubnets},
 		"DeleteSubnet":              {named("SubnetId"), s.deleteSubnet},
+		"ModifySubnetAttribute":     {named("SubnetId"), s.modifySubnetAttribute},
+		"CreateDefaultVpc":          {createTarget(s, "vpc", "", vpcsOf), s.createDefaultVPC},
 		"DescribeAvailabilityZones": {collection("availability-zones"), s.describeAvailabilityZones},
 		"CreateInternetGateway":     {createTarget(s, "igw", "", internetGatewaysOf), s.createInternetGateway},
 		"AttachInternetGateway":     {named("InternetGatewayId"), s.attachInternetGateway},
@@ -426,11 +432,11 @@ func New(opts ...Option) *Server {
 		"CreateSecurityGroup":           {createTarget(s, "sg", "", securityGroupsOf), s.createSecurityGroup},
 		"DescribeSecurityGroups":        {collection("security-groups"), s.describeSecurityGroups},
 		"DescribeSecurityGroupRules":    {collection("security-group-rules"), s.describeSecurityGroupRules},
-		"AuthorizeSecurityGroupIngress": {named("GroupId"), s.authorizeIngress},
+		"AuthorizeSecurityGroupIngress": {groupTarget, s.authorizeIngress},
 		"AuthorizeSecurityGroupEgress":  {named("GroupId"), s.authorizeEgress},
-		"RevokeSecurityGroupIngress":    {named("GroupId"), s.revokeIngress},
+		"RevokeSecurityGroupIngress":    {groupTarget, s.revokeIngress},
 		"RevokeSecurityGroupEgress":     {named("GroupId"), s.revokeEgress},
-		"DeleteSecurityGroup":           {named("GroupId"), s.deleteSecurityGroup},
+		"DeleteSecurityGroup":           {groupTarget, s.deleteSecurityGroup},
 
 		"CreateTransitGatewayVpcAttachment":    {createTarget(s, "tgw-attach", "", attachmentsOf), s.createTransitGatewayVPCAttachment},
 		"DescribeTransitGatewayVpcAttachments": {collection("transit-gateway-vpc-attachments"), s.describeTransitGatewayVPCAttachments},
@@ -440,6 +446,7 @@ func New(opts ...Option) *Server {
 		"CreateTags": {named("ResourceId.1"), s.createTags},
 		"DeleteTags": {named("ResourceId.1"), s.deleteTags},
 	}
+	s.createDefaultVPCs()
 	return s
 }
 
@@ -601,15 +608,23 @@ func (s *Server) region(region string) *regionState {
 			securityGroups: map[string]*SecurityGroup{},
 		}
 		s.regions[region] = rs
+		if s.hasDefaultVPC(region) {
+			s.newDefaultVPC(rs, region, "")
+		}
 	}
 	return rs
 }
 
 // lookupRegion returns the state of region without creating it: an empty,
-// read-only state when the server holds nothing there. The caller holds s.mu.
+// read-only state when the server holds nothing there. A region with a
+// default VPC always holds it, so for one it creates the region's state. The
+// caller holds s.mu.
 func (s *Server) lookupRegion(region string) *regionState {
 	if rs, ok := s.regions[region]; ok {
 		return rs
+	}
+	if s.hasDefaultVPC(region) {
+		return s.region(region)
 	}
 	return &regionState{}
 }
