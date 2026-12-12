@@ -30,6 +30,7 @@ failure replays from its seed.
 | [`azure/graph`](https://pkg.go.dev/github.com/parallelworks/squall/azure/graph) | Microsoft Graph: the organization (list), a directory's domains (list) and users (create with Microsoft Entra's name and password rules, get by ID or user principal name, delete, permanently delete once deleted), with application permissions checked as Graph documents them. |
 | [`gcp/bigquery`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/bigquery) | BigQuery: datasets (insert with the API's ID and label rules, get, list with pages, patch friendly name, description and labels with etag checks, delete refusing a dataset that holds tables unless `deleteContents`), optionally refused in a project where a `gcp/serviceusage` server has not enabled the API. |
 | [`gcp/compute`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/compute) | Compute Engine: instances (bulkInsert, insert, get, list, aggregatedList, delete, stop, start, setLabels, setMachineType, addAccessConfig, attachDisk, detachDisk), disks (get, list, aggregatedList, insert, delete), snapshots (insert, get, list, delete), zones, regional addresses (get, list, insert, delete, setLabels) that are `RESERVING` while their insert runs, resource policies, instance templates, routes, custom mode VPC networks with their default route, subnetworks with secondary ranges, routers with Cloud NAT (insert, get, patch, delete, list, aggregatedList), firewalls, global addresses, likewise, including ranges for private services access, and zone, region and global operations (get, wait). |
+| [`gcp/iam`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/iam) | IAM: service accounts (create with the API's account ID rules, get by email or unique ID under their project or `projects/-`, list with pages, delete, undelete within 30 days, enable, disable) and their keys (get, list by key type, delete), seeded by the test, in projects seeded by the test or held by a `gcp/resourcemanager` server. |
 | [`gcp/lustre`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/lustre) | Managed Lustre: instances (create with the API's capacity, tier, ID, filesystem, root squash and maintenance rules, get, list with filters on name, state, filesystem, network, description and labels, patch labels, description, gkeSupportEnabled and capacity, delete) and their long-running operations (get, list, delete, cancel). |
 | [`gcp/resourcemanager`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/resourcemanager) | Cloud Resource Manager: projects (get by ID or number, getIamPolicy, setIamPolicy with etag checks, testIamPermissions answered from the server's access policy), seeded by the test. |
 | [`gcp/servicenetworking`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/servicenetworking) | Service Networking: private service connections (create, list by network, patch with force, deleteConnection), checked against a `gcp/compute` server's networks and allocated ranges and peering the network there, and their long-running operations (get). |
@@ -191,6 +192,22 @@ For Cloud Resource Manager:
 - `testIamPermissions` answers from the server's `access.Policy`, not the
   project's own policy, so a test can check code that tests its own
   permissions before acting.
+
+For IAM:
+
+- Projects are seeded with `WithProject` or `PutProject`, or come from a
+  `gcp/resourcemanager` server through `WithResourceManager`. A project the
+  server does not hold answers 403 `PERMISSION_DENIED`.
+- Accounts are named by email or unique ID, under their project or
+  `projects/-`. An account the server does not hold answers 404 `NOT_FOUND`
+  under its project and 403 `PERMISSION_DENIED` under `projects/-`, as the API
+  documents. A create checks the account ID as the API does, and an ID in use
+  answers 409 `ALREADY_EXISTS`.
+- A deleted account can be undeleted by unique ID for 30 days by the server's
+  clock. Disabling an account only sets its `disabled` field.
+- Accounts have only the keys a test seeds with `PutKey`, and the server keeps
+  no key material, so keys cannot be created and `keys.get` returns no public
+  key.
 
 For BigQuery:
 
