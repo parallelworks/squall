@@ -157,6 +157,42 @@ func TestOperationsCarryTheResultOrTheError(t *testing.T) {
 	}
 }
 
+func TestFaultsCanChooseTheirRPCCode(t *testing.T) {
+	for _, tc := range []struct {
+		f        fault.Fault
+		wantCode float64
+	}{
+		{fault.FailOperation(http.StatusConflict), 6},
+		{fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted), 10},
+		{fault.FailOperation(http.StatusInternalServerError), 13},
+		{fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeUnknown), 2},
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "lustre.projects.locations.instances.create", Fault: tc.f})
+		s := lustre.New(lustre.WithFaults(faults))
+		_, op := create(t, s, "a", body(9_000, 1000, ""))
+		if e, _ := op["error"].(map[string]any); op["done"] != true || e["code"] != tc.wantCode {
+			t.Errorf("%v: operation = %v, want error code %v", tc.f, op, tc.wantCode)
+		}
+	}
+	for _, tc := range []struct {
+		f          fault.Fault
+		wantStatus int
+		wantName   string
+	}{
+		{fault.Reject(http.StatusConflict, "aborted"), http.StatusConflict, "ALREADY_EXISTS"},
+		{fault.Reject(http.StatusConflict, "aborted").WithRPCCode(fault.CodeAborted), http.StatusConflict, "ABORTED"},
+		{fault.Reject(http.StatusInternalServerError, "backendError").WithRPCCode(fault.CodeUnknown), http.StatusInternalServerError, "UNKNOWN"},
+		{fault.FailAfter(http.StatusInternalServerError).WithRPCCode(fault.CodeDataLoss), http.StatusInternalServerError, "DATA_LOSS"},
+		{fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeAborted), http.StatusConflict, "ABORTED"},
+	} {
+		faults := fault.New().Add(fault.Rule{Method: "lustre.projects.locations.instances.create", Fault: tc.f})
+		code, out := create(t, lustre.New(lustre.WithFaults(faults)), "a", body(9_000, 1000, ""))
+		if e, _ := out["error"].(map[string]any); code != tc.wantStatus || e["status"] != tc.wantName || e["code"] != float64(tc.wantStatus) {
+			t.Errorf("%v: create = %d %v, want %d %s", tc.f, code, out, tc.wantStatus, tc.wantName)
+		}
+	}
+}
+
 func TestSettleAfterHoldsChangesForReads(t *testing.T) {
 	s := lustre.New(lustre.WithSettleAfter(2))
 	_, op := create(t, s, "a", body(9_000, 1000, ""))

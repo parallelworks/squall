@@ -165,6 +165,7 @@ func TestFaultString(t *testing.T) {
 		{fault.LoseResponse(), "lose response"},
 		{fault.Delay(2 * time.Second), "pass after 2s"},
 		{fault.FailOperation(http.StatusInternalServerError), "fail operation 500 backendError"},
+		{fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted), "fail operation 409 ABORTED backendError"},
 		{fault.Fault{Mode: 99}, "Mode(99)"},
 	} {
 		if got := tc.f.String(); got != tc.want {
@@ -182,5 +183,62 @@ func TestErrorMessage(t *testing.T) {
 	}
 	if got, want := fault.Reject(http.StatusConflict, "alreadyExists").WithMessage("taken").String(), `reject 409 alreadyExists "taken"`; got != want {
 		t.Fatalf("String = %q, want %q", got, want)
+	}
+}
+
+func TestWithRPCCode(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		f          fault.Fault
+		wantStatus int
+		wantCode   fault.RPCCode
+	}{
+		{"an operation keeps its status", fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeUnknown), http.StatusInternalServerError, fault.CodeUnknown},
+		{"a rejection keeps its status", fault.Reject(http.StatusConflict, "aborted").WithRPCCode(fault.CodeAborted), http.StatusConflict, fault.CodeAborted},
+		{"no status takes the code's", fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeAborted), http.StatusConflict, fault.CodeAborted},
+		{"no status takes UNKNOWN's", fault.Fault{Mode: fault.ModeFailOperation}.WithRPCCode(fault.CodeUnknown), http.StatusInternalServerError, fault.CodeUnknown},
+		{"OK leaves the code to the status", fault.Unavailable().WithRPCCode(fault.CodeOK), http.StatusServiceUnavailable, fault.CodeOK},
+	} {
+		if tc.f.Status != tc.wantStatus || tc.f.RPCCode != tc.wantCode {
+			t.Errorf("%s: status %d code %v, want %d %v", tc.name, tc.f.Status, tc.f.RPCCode, tc.wantStatus, tc.wantCode)
+		}
+	}
+	base := fault.FailOperation(http.StatusConflict)
+	if base.WithRPCCode(fault.CodeAborted); base.RPCCode != fault.CodeOK {
+		t.Error("WithRPCCode changed the fault it was called on")
+	}
+}
+
+func TestRPCCodeNamesAndStatuses(t *testing.T) {
+	for code, want := range map[fault.RPCCode]struct {
+		name   string
+		status int
+	}{
+		fault.CodeOK:                 {"OK", http.StatusOK},
+		fault.CodeCancelled:          {"CANCELLED", 499},
+		fault.CodeUnknown:            {"UNKNOWN", http.StatusInternalServerError},
+		fault.CodeInvalidArgument:    {"INVALID_ARGUMENT", http.StatusBadRequest},
+		fault.CodeDeadlineExceeded:   {"DEADLINE_EXCEEDED", http.StatusGatewayTimeout},
+		fault.CodeNotFound:           {"NOT_FOUND", http.StatusNotFound},
+		fault.CodeAlreadyExists:      {"ALREADY_EXISTS", http.StatusConflict},
+		fault.CodePermissionDenied:   {"PERMISSION_DENIED", http.StatusForbidden},
+		fault.CodeResourceExhausted:  {"RESOURCE_EXHAUSTED", http.StatusTooManyRequests},
+		fault.CodeFailedPrecondition: {"FAILED_PRECONDITION", http.StatusBadRequest},
+		fault.CodeAborted:            {"ABORTED", http.StatusConflict},
+		fault.CodeOutOfRange:         {"OUT_OF_RANGE", http.StatusBadRequest},
+		fault.CodeUnimplemented:      {"UNIMPLEMENTED", http.StatusNotImplemented},
+		fault.CodeInternal:           {"INTERNAL", http.StatusInternalServerError},
+		fault.CodeUnavailable:        {"UNAVAILABLE", http.StatusServiceUnavailable},
+		fault.CodeDataLoss:           {"DATA_LOSS", http.StatusInternalServerError},
+		fault.CodeUnauthenticated:    {"UNAUTHENTICATED", http.StatusUnauthorized},
+		17:                           {"RPCCode(17)", http.StatusInternalServerError},
+		-1:                           {"RPCCode(-1)", http.StatusInternalServerError},
+	} {
+		if code.String() != want.name || code.HTTPStatus() != want.status {
+			t.Errorf("code %d = %s %d, want %s %d", int(code), code, code.HTTPStatus(), want.name, want.status)
+		}
+	}
+	if int(fault.CodeAborted) != 10 || int(fault.CodeUnknown) != 2 || int(fault.CodeUnauthenticated) != 16 {
+		t.Error("codes are not google.rpc.Code's numbers")
 	}
 }
