@@ -195,7 +195,7 @@ func TestScaleSetValidation(t *testing.T) {
 	flexible := scaleSetBody(new(int64(1)))
 	flexible.Properties.OrchestrationMode = new(armcompute.OrchestrationModeFlexible)
 	if _, err := c.sets.BeginCreateOrUpdate(t.Context(), group, "set", flexible, nil); code(err) != "BadRequest" {
-		t.Fatalf("a Flexible scale set = %v", err)
+		t.Fatalf("a Flexible scale set with VMs to create = %v", err)
 	}
 	noSKU := scaleSetBody(nil)
 	noSKU.SKU = nil
@@ -376,5 +376,170 @@ func TestScaleSetComputerNamesDoNotChange(t *testing.T) {
 	}
 	if vms := c.listScaleSetVMs(t, "set", false); len(vms) != 1 || *vms[0].Properties.OSProfile.ComputerName != "node000000" {
 		t.Fatalf("VMs after a PUT without a prefix = %+v", vms)
+	}
+}
+
+// flexibleBody is a Flexible scale set with no scaling profile, as Microsoft's
+// vmss-flexible-orchestration-manual-add-vm quickstart makes one for VMs to join.
+func flexibleBody() armcompute.VirtualMachineScaleSet {
+	return armcompute.VirtualMachineScaleSet{
+		Location: new(location),
+		Properties: &armcompute.VirtualMachineScaleSetProperties{
+			OrchestrationMode: new(armcompute.OrchestrationModeFlexible), PlatformFaultDomainCount: new(int32(1)), SinglePlacementGroup: new(false),
+		},
+	}
+}
+
+func (c *clients) createFlexibleScaleSet(t *testing.T, rg, name string) armcompute.VirtualMachineScaleSet {
+	t.Helper()
+	p, err := c.sets.BeginCreateOrUpdate(t.Context(), rg, name, flexibleBody(), nil)
+	res, err := wait(t, p, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.VirtualMachineScaleSet
+}
+
+func TestFlexibleScaleSetWithoutSKU(t *testing.T) {
+	c := setup(t)
+	c.createGroup(t, group, nil)
+	created := c.createFlexibleScaleSet(t, group, "flex")
+	if created.SKU != nil || *created.Properties.ProvisioningState != "Succeeded" {
+		t.Fatalf("created = %+v %+v", created.SKU, created.Properties)
+	}
+	got, err := c.sets.Get(t.Context(), group, "flex", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SKU != nil || *got.Properties.OrchestrationMode != armcompute.OrchestrationModeFlexible || *got.Properties.PlatformFaultDomainCount != 1 ||
+		*got.Properties.SinglePlacementGroup || got.Properties.VirtualMachineProfile != nil || got.Properties.UpgradePolicy != nil {
+		t.Fatalf("get = %+v %+v", got.SKU, got.Properties)
+	}
+	page, err := c.sets.NewListPager(group, nil).NextPage(t.Context())
+	if err != nil || len(page.Value) != 1 || page.Value[0].SKU != nil {
+		t.Fatalf("list = %+v, %v", page.Value, err)
+	}
+	if got := c.server.ScaleSets(); len(got) != 1 || got[0].OrchestrationMode != "Flexible" || got[0].SKU != "" {
+		t.Fatalf("ScaleSets = %+v", got)
+	}
+
+	uniform := scaleSetBody(nil)
+	uniform.SKU = nil
+	uniform.Properties.OrchestrationMode = new(armcompute.OrchestrationModeUniform)
+	if _, err := c.sets.BeginCreateOrUpdate(t.Context(), group, "flex", uniform, nil); code(err) != "PropertyChangeNotAllowed" || status(err) != http.StatusConflict {
+		t.Fatalf("changing the orchestration mode = %v", err)
+	}
+	if _, err := c.sets.BeginUpdate(t.Context(), group, "flex", armcompute.VirtualMachineScaleSetUpdate{SKU: &armcompute.SKU{Capacity: new(int64(1))}}, nil); code(err) != "BadRequest" {
+		t.Fatalf("patching the sku = %v", err)
+	}
+	p, err := c.sets.BeginUpdate(t.Context(), group, "flex", armcompute.VirtualMachineScaleSetUpdate{Tags: map[string]*string{"k": new("v")}}, nil)
+	if patched, err := wait(t, p, err); err != nil || *patched.Tags["k"] != "v" || patched.SKU != nil {
+		t.Fatalf("patching tags = %+v, %v", patched, err)
+	}
+	if _, err := c.setVMs.Get(t.Context(), group, "flex", "0", nil); code(err) != "BadRequest" {
+		t.Fatalf("the scale set VM API = %v", err)
+	}
+}
+
+func TestFlexibleScaleSetWithProfile(t *testing.T) {
+	c := setup(t)
+	c.createGroup(t, group, nil)
+	body := scaleSetBody(new(int64(0)))
+	body.Properties.OrchestrationMode = new(armcompute.OrchestrationModeFlexible)
+	body.Properties.UpgradePolicy = nil
+	body.Properties.PlatformFaultDomainCount = new(int32(1))
+	body.Properties.VirtualMachineProfile.NetworkProfile.NetworkAPIVersion = new(armcompute.NetworkAPIVersionTwoThousandTwenty1101)
+	p, err := c.sets.BeginCreateOrUpdate(t.Context(), group, "flex", body, nil)
+	if _, err = wait(t, p, err); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.sets.Get(t.Context(), group, "flex", nil)
+	if err != nil || *got.SKU.Name != "Standard_D2s_v5" || *got.SKU.Capacity != 0 || *got.Properties.OrchestrationMode != armcompute.OrchestrationModeFlexible ||
+		*got.Properties.VirtualMachineProfile.OSProfile.ComputerNamePrefix != "node" || got.Properties.VirtualMachineProfile.OSProfile.AdminPassword != nil ||
+		*got.Properties.VirtualMachineProfile.NetworkProfile.NetworkAPIVersion != armcompute.NetworkAPIVersionTwoThousandTwenty1101 {
+		t.Fatalf("get = %+v, %v", got, err)
+	}
+	body.SKU.Capacity = new(int64(2))
+	if _, err := c.sets.BeginCreateOrUpdate(t.Context(), group, "flex", body, nil); code(err) != "BadRequest" {
+		t.Fatalf("raising a Flexible scale set's capacity = %v", err)
+	}
+}
+
+func TestVMsJoinFlexibleScaleSets(t *testing.T) {
+	c := setup(t)
+	c.createGroup(t, group, nil)
+	c.createGroup(t, "other", nil)
+	set := c.createFlexibleScaleSet(t, group, "flex")
+	inSet := func(nic, scaleSet string) armcompute.VirtualMachine {
+		body := vmBody(c.createNIC(t, group, nic, nil).ID)
+		body.Properties.VirtualMachineScaleSet = &armcompute.SubResource{ID: new(scaleSet)}
+		return body
+	}
+	p, err := c.vms.BeginCreateOrUpdate(t.Context(), group, "vm", inSet("nic", *set.ID), nil)
+	vm, err := wait(t, p, err)
+	if err != nil || *vm.Properties.VirtualMachineScaleSet.ID != *set.ID {
+		t.Fatalf("a VM in a Flexible scale set = %+v, %v", vm.Properties, err)
+	}
+	if got := c.server.VirtualMachines(); len(got) != 1 || got[0].ScaleSet != *set.ID {
+		t.Fatalf("VirtualMachines = %+v", got)
+	}
+	filtered, _, err := c.allVMs(t, &armcompute.VirtualMachinesClientListAllOptions{Filter: new("virtualMachineScaleSet/id eq '" + *set.ID + "'")})
+	if err != nil || len(filtered) != 1 || *filtered[0].ID != *vm.ID {
+		t.Fatalf("VMs of the scale set = %+v, %v", filtered, err)
+	}
+	// An update that leaves out virtualMachineScaleSet keeps it.
+	update := vmBody(vm.Properties.NetworkProfile.NetworkInterfaces[0].ID)
+	update.Properties.OSProfile.CustomData = nil
+	p, err = c.vms.BeginCreateOrUpdate(t.Context(), group, "vm", update, nil)
+	if updated, err := wait(t, p, err); err != nil || *updated.Properties.VirtualMachineScaleSet.ID != *set.ID {
+		t.Fatalf("an update without virtualMachineScaleSet = %+v, %v", updated.Properties, err)
+	}
+	other := c.createFlexibleScaleSet(t, group, "other-flex")
+	update.Properties.VirtualMachineScaleSet = &armcompute.SubResource{ID: other.ID}
+	if _, err := c.vms.BeginCreateOrUpdate(t.Context(), group, "vm", update, nil); code(err) != "PropertyChangeNotAllowed" {
+		t.Fatalf("moving a VM to another scale set = %v", err)
+	}
+	if _, err := c.sets.BeginDelete(t.Context(), group, "flex", nil); code(err) != "BadRequest" {
+		t.Fatalf("deleting a scale set with a VM in it = %v", err)
+	}
+
+	missing := strings.Replace(*set.ID, "/flex", "/nope", 1)
+	if _, err := c.vms.BeginCreateOrUpdate(t.Context(), group, "vm-missing", inSet("nic-missing", missing), nil); code(err) != "NotFound" ||
+		!strings.Contains(err.Error(), "referenced by the Virtual Machine does not exist") {
+		t.Fatalf("a VM in a missing scale set = %v", err)
+	}
+	uniform := c.createScaleSet(t, "uniform", 0)
+	if _, err := c.vms.BeginCreateOrUpdate(t.Context(), group, "vm-uniform", inSet("nic-uniform", *uniform.ID), nil); code(err) != "OperationNotAllowed" {
+		t.Fatalf("a VM in a Uniform scale set = %v", err)
+	}
+	unplaced := flexibleBody()
+	unplaced.Properties.SinglePlacementGroup = nil
+	sp, err := c.sets.BeginCreateOrUpdate(t.Context(), group, "unplaced", unplaced, nil)
+	spg, err := wait(t, sp, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.vms.BeginCreateOrUpdate(t.Context(), group, "vm-spg", inSet("nic-spg", *spg.ID), nil); code(err) != "VmssDoesNotSupportAttachingWithSpg" {
+		t.Fatalf("a VM in a scale set without singlePlacementGroup false = %v", err)
+	}
+	elsewhere := c.createFlexibleScaleSet(t, "other", "flex")
+	if _, err := c.vms.BeginCreateOrUpdate(t.Context(), group, "vm-elsewhere", inSet("nic-elsewhere", *elsewhere.ID), nil); code(err) != "BadRequest" {
+		t.Fatalf("a VM in another group's scale set = %v", err)
+	}
+	standalone := c.createVM(t, "standalone", c.createNIC(t, group, "nic-standalone", nil))
+	attach := vmBody(standalone.Properties.NetworkProfile.NetworkInterfaces[0].ID)
+	attach.Properties.OSProfile.CustomData = nil
+	attach.Properties.VirtualMachineScaleSet = &armcompute.SubResource{ID: set.ID}
+	if _, err := c.vms.BeginCreateOrUpdate(t.Context(), group, "standalone", attach, nil); code(err) != "BadRequest" {
+		t.Fatalf("attaching an existing VM = %v", err)
+	}
+
+	d, err := c.vms.BeginDelete(t.Context(), group, "vm", nil)
+	if _, err = wait(t, d, err); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := c.sets.BeginDelete(t.Context(), group, "flex", nil)
+	if _, err = wait(t, ds, err); err != nil {
+		t.Fatalf("deleting an empty Flexible scale set = %v", err)
 	}
 }
