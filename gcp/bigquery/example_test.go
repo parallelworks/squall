@@ -2,7 +2,6 @@ package bigquery_test
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,20 +25,19 @@ func Example() {
 	for range 2 {
 		resp, err := http.Post(srv.URL+datasets, "application/json", strings.NewReader(`{"datasetReference":{"datasetId":"analytics"}}`))
 		if err != nil {
-			fmt.Println("insert failed:", err)
+			fmt.Println("insert: no response")
 			continue
 		}
-		_, err = io.ReadAll(resp.Body)
 		resp.Body.Close()
-		fmt.Println("insert:", resp.StatusCode, "lost:", err != nil)
+		fmt.Println("insert:", resp.StatusCode)
 	}
 
 	d, _ := s.LookupDataset("my-project", "analytics")
 	fmt.Println(d.ID, d.Location)
 	fmt.Println(faults.Injected()[0])
 	// Output:
-	// insert: 200 lost: true
-	// insert: 409 lost: false
+	// insert: no response
+	// insert: 409
 	// my-project:analytics US
 	// #1 bigquery.datasets.insert projects/my-project/datasets/analytics: lose response
 }

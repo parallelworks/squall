@@ -2,7 +2,6 @@ package resourcemanager_test
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,18 +25,17 @@ func Example() {
 	for range 2 {
 		resp, err := http.Post(srv.URL+"/v3/projects/my-project:setIamPolicy", "application/json", strings.NewReader(set))
 		if err != nil {
-			fmt.Println("set failed:", err)
+			fmt.Println("set: no response")
 			continue
 		}
-		_, err = io.ReadAll(resp.Body)
 		resp.Body.Close()
-		fmt.Println("set:", resp.StatusCode, "lost:", err != nil)
+		fmt.Println("set:", resp.StatusCode)
 	}
 
 	after, _ := s.IamPolicy("123")
 	fmt.Println(after.Bindings[0].Role, after.Bindings[0].Members)
 	// Output:
-	// set: 200 lost: true
-	// set: 409 lost: false
+	// set: no response
+	// set: 409
 	// roles/viewer [user:a@example.com]
 }
