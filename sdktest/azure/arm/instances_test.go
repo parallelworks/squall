@@ -36,7 +36,7 @@ func TestListAllVirtualMachines(t *testing.T) {
 	c.createGroup(t, group, nil)
 	c.createGroup(t, "other", nil)
 	a := c.createVM(t, "vm-a", c.createNIC(t, group, "nic-a", nil))
-	flexible := "/subscriptions/" + subscription + "/resourceGroups/other/providers/Microsoft.Compute/virtualMachineScaleSets/flex"
+	flexible := *c.createFlexibleScaleSet(t, "other", "flex").ID
 	body := vmBody(c.createNIC(t, "other", "nic-b", nil).ID)
 	body.Properties.VirtualMachineScaleSet = &armcompute.SubResource{ID: new(flexible)}
 	p, err := c.vms.BeginCreateOrUpdate(t.Context(), "other", "vm-b", body, nil)
