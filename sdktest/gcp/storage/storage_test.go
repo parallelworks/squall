@@ -191,7 +191,7 @@ func TestBucketErrors(t *testing.T) {
 		{"deleting someone else's bucket", c.Bucket("taken-name").Delete(t.Context()), http.StatusForbidden, nil},
 		{"reading a missing bucket", func() error { _, err := c.Bucket("nobody").Attrs(t.Context()); return err }(), 0, gcs.ErrBucketNotExist},
 		{"listing someone else's objects", func() error { _, err := c.Bucket("taken-name").Objects(t.Context(), nil).Next(); return err }(), http.StatusForbidden, nil},
-		{"an unimplemented method", func() error { _, err := c.Bucket("mine").IAM().Policy(t.Context()); return err }(), http.StatusNotFound, nil},
+		{"an unimplemented method", func() error { _, err := c.Bucket("mine").ACL().List(t.Context()); return err }(), http.StatusNotFound, nil},
 	} {
 		if tc.exact != nil && !errors.Is(tc.err, tc.exact) || tc.exact == nil && sdkerr.GoogleCode(tc.err) != tc.code {
 			t.Errorf("%s = %v, want %d %v", tc.name, tc.err, tc.code, tc.exact)

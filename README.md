@@ -34,7 +34,7 @@ failure replays from its seed.
 | [`gcp/resourcemanager`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/resourcemanager) | Cloud Resource Manager: projects (get by ID or number, getIamPolicy, setIamPolicy with etag checks, testIamPermissions answered from the server's access policy), seeded by the test. |
 | [`gcp/servicenetworking`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/servicenetworking) | Service Networking: private service connections (create, list by network, patch with force, deleteConnection), checked against a `gcp/compute` server's networks and allocated ranges and peering the network there, and their long-running operations (get). |
 | [`gcp/serviceusage`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/serviceusage) | Service Usage: services (enable, disable, get, list by state) in projects seeded by the test and named by number or ID, and their long-running operations (get). |
-| [`gcp/storage`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/storage) | Cloud Storage: buckets (insert, get, list, patch labels, versioning, CORS, retention policies, soft delete policies, Requester Pays and uniform bucket-level access, lock a retention policy, delete with soft delete, list and restore soft-deleted ones), managed folders (insert, get, list with prefixes and pages, delete, empty unless allowNonEmpty) and objects (multipart and media uploads, get, patch and update metadata, temporary, event-based and default holds, object retention, list with versions or soft-deleted generations, delete by generation, restore). |
+| [`gcp/storage`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/storage) | Cloud Storage: buckets (insert, get, list, patch labels, versioning, CORS, retention policies, soft delete policies, Requester Pays and uniform bucket-level access, lock a retention policy, delete with soft delete, list and restore soft-deleted ones, IAM policies with the project's default bindings, set with etag checks and testIamPermissions), managed folders (insert, get, list with prefixes and pages, delete, empty unless allowNonEmpty) and objects (multipart and media uploads, get, patch and update metadata, temporary, event-based and default holds, object retention, list with versions or soft-deleted generations, delete by generation, restore). |
 | [`openstack/compute`](https://pkg.go.dev/github.com/parallelworks/squall/openstack/compute) | OpenStack Compute (Nova v2.1, microversions 2.1 to 2.96): servers (create with Nova's checks of flavors, images, networks, ports, fixed IPs and quotas, get, list with filters and pages, delete, start, stop) that build, end in `ERROR` with a fault, and attach to ports on an `openstack/network` server, and flavors (get, list with filters and pages). |
 | [`openstack/identity`](https://pkg.go.dev/github.com/parallelworks/squall/openstack/identity) | OpenStack Identity (Keystone v3): password tokens scoped to a project by ID or by name and domain, with a catalog of the endpoints the test adds, that expire on the server's clock or are revoked to make a client authenticate again; token validation and revocation; and regions (list, get). The compute and network stand-ins accept only the tokens it issued. |
 | [`openstack/network`](https://pkg.go.dev/github.com/parallelworks/squall/openstack/network) | OpenStack Networking (Neutron v2.0): networks, including shared and external ones, IPv4 subnets with Neutron's checks of CIDRs, gateways and allocation pools, ports with fixed IPs allocated from them, and floating IPs from external networks (associate, disassociate), with create, get, list with filters, sorting and pages, and delete, per-project visibility and quotas, and refused deletes of networks and subnets still in use. Deleting a port or its server leaves its floating IPs allocated, as Neutron does. |
@@ -441,20 +441,33 @@ For Cloud Storage:
   match. With versioning on, overwrites and deletes keep the old generation as
   noncurrent, and a bucket with any generation left cannot be deleted. Page
   tokens are positions, so a listing survives deletes between pages.
-  Resumable uploads, media reads, IAM policies and HMAC keys are not
-  supported.
+  Resumable uploads, media reads and HMAC keys are not supported.
+- A new bucket's IAM policy grants the project's convenience values the
+  legacy bucket roles, and the legacy object roles too when it is created
+  with uniform bucket-level access. `setIamPolicy` replaces the bindings; a
+  stale etag fails with 412 `conditionNotMet`, so a set that took effect but
+  lost its response makes the client's own retry fail with 412 too. Roles must
+  be `roles/storage.*` or custom, and members well formed (400 otherwise).
+  Conditions need uniform bucket-level access and policy version 3. With
+  public access prevention enforced, adding `allUsers` or
+  `allAuthenticatedUsers` fails with 412. `WithServiceAccountLookup` refuses
+  `serviceAccount:` members its lookup does not know with Cloud Storage's 400,
+  so a test can model a new service account that IAM has not propagated yet.
+  `testIamPermissions` answers from the server's `access.Policy`.
+  `BucketPolicy` and `PutBucketPolicy` read and seed a policy.
 - Managed folders need uniform bucket-level access on their bucket, and their
   names end with `/`. Deleting one that holds objects or other managed
   folders fails unless `allowNonEmpty=true`, which needs
   `storage.managedFolders.setIamPolicy` under `WithPolicy` and leaves what it
   held in place. A bucket with a managed folder left cannot be deleted, nor
   can its uniform bucket-level access be turned off. While uniform access is
-  on, predefined ACLs fail with 400. Public access prevention is recorded and
-  reported, not enforced. `PutManagedFolder` makes one directly. Managed
+  on, predefined ACLs fail with 400. Public access prevention is enforced only
+  on bucket IAM policies. `PutManagedFolder` makes one directly. Managed
   folder IAM policies are not supported.
 - A fault rule's `Resource` is the path below `/storage/v1/`, such as
-  `b/my-bucket/o/my-object` or `b/my-bucket/managedFolders/logs/`, and for an
-  insert the bucket, object or managed folder it makes.
+  `b/my-bucket/o/my-object` or `b/my-bucket/managedFolders/logs/`, for an
+  insert the bucket, object or managed folder it makes, and for the bucket
+  IAM methods the bucket, such as `b/my-bucket`.
 
 For Azure Resource Manager:
 

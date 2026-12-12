@@ -77,7 +77,7 @@ func TestRequestsTheServerCannotRead(t *testing.T) {
 		{"a resumable upload", http.MethodPost, "/upload/storage/v1/b/known/o?uploadType=resumable", "", http.StatusBadRequest, "invalid"},
 		{"an upload without a name", http.MethodPost, "/upload/storage/v1/b/known/o?uploadType=media", "x", http.StatusBadRequest, "required"},
 		{"a patch of the location", http.MethodPatch, "/storage/v1/b/known", `{"location":"EU"}`, http.StatusBadRequest, "invalid"},
-		{"an unimplemented method", http.MethodGet, "/storage/v1/b/known/iam", "", http.StatusNotFound, "notFound"},
+		{"an unimplemented method", http.MethodGet, "/storage/v1/b/known/acl", "", http.StatusNotFound, "notFound"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, body := do(t, s, tc.method, tc.target, "application/json", tc.body)
