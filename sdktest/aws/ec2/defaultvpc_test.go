@@ -294,6 +294,8 @@ func TestSecurityGroupsByNameInTheDefaultVPC(t *testing.T) {
 	}
 	_, err = c.DeleteSecurityGroup(ctx, &awsec2.DeleteSecurityGroupInput{GroupName: aws.String("missing")})
 	wantCode(t, "delete an unknown group by name", err, "InvalidGroup.NotFound")
+	_, err = c.DeleteSecurityGroup(ctx, &awsec2.DeleteSecurityGroupInput{GroupName: aws.String("web"), GroupId: aws.String(id)})
+	wantCode(t, "delete by both name and ID", err, "InvalidParameterCombination")
 	if _, err := c.DeleteSecurityGroup(ctx, &awsec2.DeleteSecurityGroupInput{GroupName: aws.String("web")}); err != nil {
 		t.Fatalf("delete by group name: %v", err)
 	}

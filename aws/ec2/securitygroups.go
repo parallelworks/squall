@@ -477,8 +477,8 @@ type groupRef struct{ id, name string }
 // GroupName that stands in for it where byName says EC2 takes one.
 func readGroupRef(p *params, byName bool) (groupRef, *apiError) {
 	if byName {
-		if name := p.get("GroupName"); name != "" && p.values.Get("GroupId") == "" {
-			return groupRef{name: name}, nil
+		if name := p.get("GroupName"); name != "" {
+			return groupRef{id: p.get("GroupId"), name: name}, nil
 		}
 	}
 	id, err := p.required("GroupId")
@@ -493,14 +493,18 @@ func groupTarget(c *call) string {
 	return c.region + "/" + c.p.values.Get("GroupName")
 }
 
-// group returns the group ref names. The caller holds s.mu.
+// group returns the group ref names. A name is looked up only in the default
+// VPC, and EC2 takes either a name or an ID, not both. The caller holds s.mu.
 func (rs *regionState) group(ref groupRef) (*SecurityGroup, *apiError) {
-	if ref.id != "" {
+	if ref.name == "" {
 		return rs.securityGroup(ref.id)
 	}
 	d := rs.defaultVPC()
 	if d == nil {
 		return nil, noDefaultVPC()
+	}
+	if ref.id != "" {
+		return nil, clientError("InvalidParameterCombination", "Specify either the ID or the name of the security group, not both.")
 	}
 	for _, g := range rs.securityGroups {
 		if g.VPCID == d.VPCID && g.GroupName == ref.name {

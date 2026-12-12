@@ -378,6 +378,16 @@ func TestSecurityGroupErrors(t *testing.T) {
 			_, err := c.CreateSecurityGroup(ctx, &awsec2.CreateSecurityGroupInput{GroupName: aws.String("x"), Description: aws.String("x")})
 			return err
 		}},
+		{"a group name beside its ID with no default vpc", "VPCIdNotSpecified", func() error {
+			_, err := c.AuthorizeSecurityGroupIngress(ctx, &awsec2.AuthorizeSecurityGroupIngressInput{
+				GroupId: aws.String(web), GroupName: aws.String("web"), IpPermissions: []types.IpPermission{tcp(8443, "10.0.0.0/8", "")},
+			})
+			return err
+		}},
+		{"delete by name and ID with no default vpc", "VPCIdNotSpecified", func() error {
+			_, err := c.DeleteSecurityGroup(ctx, &awsec2.DeleteSecurityGroupInput{GroupId: aws.String(web), GroupName: aws.String("web")})
+			return err
+		}},
 		{"describe an unknown group", "InvalidGroup.NotFound", func() error {
 			_, err := c.DescribeSecurityGroups(ctx, &awsec2.DescribeSecurityGroupsInput{GroupIds: []string{unknown}})
 			return err
