@@ -326,7 +326,7 @@ func (s *Server) launchInstance(c *oci.Call) (oci.Reply, *oci.Error) {
 // attachments DETACHED, and their VNICs and addresses gone. The caller holds
 // s.mu.
 func (s *Server) terminated(e *entry[Instance]) {
-	e.val.LifecycleState, e.etag = "TERMINATED", s.etag()
+	e.val.LifecycleState, e.etag, e.gone = "TERMINATED", s.etag(), s.now()
 	for _, a := range s.attachments {
 		if a.val.InstanceID != e.val.ID {
 			continue

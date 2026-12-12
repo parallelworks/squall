@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -206,6 +207,24 @@ func TestAPrivateSubnetGivesNoPublicIP(t *testing.T) {
 	must(t, send(t, s, http.MethodPost, "instances", launchBody(private, "node-1")), http.StatusOK)
 	if v := s.Vnics()[0]; v.PublicIP != "" || v.PrivateIP != "10.0.0.2" {
 		t.Errorf("vnic = %+v", v)
+	}
+}
+
+func TestASubnetRunsOutOfAddresses(t *testing.T) {
+	s := newServer()
+	vcn := must(t, send(t, s, http.MethodPost, "vcns", obj{"compartmentId": compartment, "cidrBlock": "10.0.0.0/16"}), http.StatusOK).id()
+	subnet := must(t, send(t, s, http.MethodPost, "subnets", obj{"compartmentId": compartment, "vcnId": vcn, "cidrBlock": "10.0.1.8/29"}), http.StatusOK).id()
+	var addrs []string
+	for i := range 5 {
+		must(t, send(t, s, http.MethodPost, "instances", launchBody(subnet, fmt.Sprint("n", i))), http.StatusOK)
+		addrs = append(addrs, s.Vnics()[len(s.Vnics())-1].PrivateIP)
+	}
+	slices.Sort(addrs)
+	if got := strings.Join(addrs, ","); got != "10.0.1.10,10.0.1.11,10.0.1.12,10.0.1.13,10.0.1.14" {
+		t.Errorf("addresses = %s", got)
+	}
+	if r := send(t, s, http.MethodPost, "instances", launchBody(subnet, "n5")); r.code != http.StatusConflict {
+		t.Errorf("a sixth launch = %d %v, want 409", r.code, r.body)
 	}
 }
 

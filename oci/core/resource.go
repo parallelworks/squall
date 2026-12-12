@@ -34,6 +34,8 @@ type entry[T any] struct {
 	val     T
 	etag    string
 	pending oci.Pending
+	// gone is when an instance became TERMINATED.
+	gone time.Time
 }
 
 // item is a resource type a list or get serves.

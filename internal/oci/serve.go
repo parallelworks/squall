@@ -233,7 +233,9 @@ func (s *Service) replay(token string, r *http.Request, body []byte) (recorded, 
 func (s *Service) remember(token string, r *http.Request, body []byte, rec recorded) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.tokens[token] = retryEntry{op: retryOp(r), hash: sha256.Sum256(body), at: s.now(), reply: rec}
+	now := s.now()
+	maps.DeleteFunc(s.tokens, func(_ string, e retryEntry) bool { return now.Sub(e.at) >= retryTokenTTL })
+	s.tokens[token] = retryEntry{op: retryOp(r), hash: sha256.Sum256(body), at: now, reply: rec}
 }
 
 func encode(reply Reply) recorded {

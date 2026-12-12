@@ -57,8 +57,9 @@
 //     finishes each change before the next read, though the call that makes
 //     it answers with the state in progress, as OCI does. [Server.Settle]
 //     finishes every change in progress.
-//   - A terminated instance stays listed, TERMINATED, as OCI keeps it for a
-//     while; a terminated network resource is gone, and a get answers 404.
+//   - A terminated instance stays listed, TERMINATED, for an hour of the
+//     server's clock, as OCI keeps it a while, and is gone after; a
+//     terminated network resource is gone at once, and a get answers 404.
 //     Terminating a TERMINATING instance is accepted again; a TERMINATED one
 //     answers 404. An action an instance's state does not allow answers 409
 //     IncorrectState; one that would not change it, such as STOP on a
@@ -261,7 +262,24 @@ func New(opts ...Option) *Server {
 }
 
 // ServeHTTP answers a Compute or Virtual Network REST call.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.svc.ServeHTTP(w, r) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.sweep()
+	s.svc.ServeHTTP(w, r)
+}
+
+// sweep drops the instances that have been TERMINATED longer than OCI lists
+// them, with their VNIC attachments.
+func (s *Server) sweep() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	for id, e := range s.instances {
+		if oci.Expired(e.gone, now) {
+			delete(s.instances, id)
+			maps.DeleteFunc(s.attachments, func(_ string, a *entry[VnicAttachment]) bool { return a.val.InstanceID == id })
+		}
+	}
+}
 
 // Region returns the region the server answers for.
 func (s *Server) Region() string { return s.region }

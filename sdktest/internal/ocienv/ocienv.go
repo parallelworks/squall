@@ -17,10 +17,12 @@ import (
 
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/core"
+	"github.com/oracle/oci-go-sdk/v65/filestorage"
 	"github.com/oracle/oci-go-sdk/v65/identity"
 	"github.com/oracle/oci-go-sdk/v65/objectstorage"
 
 	ocicore "github.com/parallelworks/squall/oci/core"
+	ocifilestorage "github.com/parallelworks/squall/oci/filestorage"
 	ociidentity "github.com/parallelworks/squall/oci/identity"
 	ociobjectstorage "github.com/parallelworks/squall/oci/objectstorage"
 )
@@ -50,6 +52,7 @@ type Env struct {
 	Identity      *ociidentity.Server
 	Core          *ocicore.Server
 	ObjectStorage *ociobjectstorage.Server
+	FileStorage   *ocifilestorage.Server
 	// Key is the user's API signing key.
 	Key *rsa.PrivateKey
 	// Fingerprint is the key's fingerprint.
@@ -62,12 +65,14 @@ type Options struct {
 	Identity      []ociidentity.Option
 	Core          []ocicore.Option
 	ObjectStorage []ociobjectstorage.Option
+	FileStorage   []ocifilestorage.Option
 }
 
 // Start serves an identity server for a tenancy with the compartment
-// Compartment and the user User, whose API key it registers, and core and
-// object storage servers, the core one with the image ImageID, that check
-// requests against it.
+// Compartment and the user User, whose API key it registers, and core,
+// object storage and file storage servers that check requests against it:
+// the core one with the image ImageID, and the file storage one giving mount
+// targets private IPs on the core one.
 func Start(t *testing.T, o Options) *Env {
 	t.Helper()
 	e := &Env{Key: key(), routes: map[string]string{}}
@@ -80,9 +85,13 @@ func Start(t *testing.T, o Options) *Env {
 		ocicore.WithIdentity(e.Identity), ocicore.WithImage(ocicore.Image{ID: ImageID, DisplayName: "Oracle-Linux-9"}),
 	}, o.Core...)...)
 	e.ObjectStorage = ociobjectstorage.New(append([]ociobjectstorage.Option{ociobjectstorage.WithIdentity(e.Identity)}, o.ObjectStorage...)...)
+	e.FileStorage = ocifilestorage.New(append([]ocifilestorage.Option{
+		ocifilestorage.WithIdentity(e.Identity), ocifilestorage.WithNetwork(e.Core),
+	}, o.FileStorage...)...)
 	e.Serve(t, e.Identity.Host(), e.Identity)
 	e.Serve(t, e.Core.Host(), e.Core)
 	e.Serve(t, e.ObjectStorage.Host(), e.ObjectStorage)
+	e.Serve(t, e.FileStorage.Host(), e.FileStorage)
 	return e
 }
 
@@ -169,6 +178,18 @@ func (e *Env) ObjectStorageClient(t *testing.T) objectstorage.ObjectStorageClien
 	c, err := objectstorage.NewObjectStorageClientWithConfigurationProvider(e.Provider())
 	if err != nil {
 		t.Fatalf("object storage client: %v", err)
+	}
+	e.Point(&c.BaseClient)
+	return c
+}
+
+// FileStorageClient returns a FileStorageClient for the user's provider,
+// pointed at the stand-ins.
+func (e *Env) FileStorageClient(t *testing.T) filestorage.FileStorageClient {
+	t.Helper()
+	c, err := filestorage.NewFileStorageClientWithConfigurationProvider(e.Provider())
+	if err != nil {
+		t.Fatalf("file storage client: %v", err)
 	}
 	e.Point(&c.BaseClient)
 	return c
