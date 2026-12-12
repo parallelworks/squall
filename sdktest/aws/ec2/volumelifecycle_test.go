@@ -1,6 +1,7 @@
 package ec2_test
 
 import (
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -41,8 +42,8 @@ func volumeIDs(t *testing.T, c *awsec2.Client, filters ...types.Filter) []string
 	return got
 }
 
-func TestVolumeDeletingUntilSettled(t *testing.T) {
-	s := ec2.New(ec2.WithSettleAfter(-1))
+func TestDeletedVolumeListedUntilForgotten(t *testing.T) {
+	s := ec2.New(ec2.WithSettleAfter(-1), ec2.WithDeletedVolumesVisible(-1))
 	c := newClient(t, s)
 	ctx := t.Context()
 	created, err := c.CreateVolume(ctx, &awsec2.CreateVolumeInput{
@@ -106,41 +107,154 @@ func TestVolumeDeletingUntilSettled(t *testing.T) {
 	}
 }
 
-func TestVolumeDeletedWaiter(t *testing.T) {
+func TestDeletedVolumeIsGone(t *testing.T) {
 	s := ec2.New()
 	c := newClient(t, s)
-	vol := createVolume(t, c, 10)
+	ctx := t.Context()
+	vol, kept := createVolume(t, c, 10), createVolume(t, c, 10)
 	describeVolume(t, c, vol)
-	if _, err := c.DeleteVolume(t.Context(), &awsec2.DeleteVolumeInput{VolumeId: aws.String(vol)}); err != nil {
+	if _, err := c.DeleteVolume(ctx, &awsec2.DeleteVolumeInput{VolumeId: aws.String(vol)}); err != nil {
 		t.Fatal(err)
+	}
+	if got := s.Volumes(); len(got) != 1 || got[0].VolumeID != kept {
+		t.Fatalf("Volumes() after the delete = %+v, want only %s", got, kept)
+	}
+	_, err := c.DescribeVolumes(ctx, &awsec2.DescribeVolumesInput{VolumeIds: []string{vol}})
+	wantCode(t, "describe a deleted volume", err, "InvalidVolume.NotFound")
+	if got := volumeIDs(t, c); !slices.Equal(got, []string{kept}) {
+		t.Errorf("volumes = %v, want only %s", got, kept)
 	}
 	waiter := awsec2.NewVolumeDeletedWaiter(c, func(o *awsec2.VolumeDeletedWaiterOptions) {
 		o.MinDelay, o.MaxDelay = time.Millisecond, 5*time.Millisecond
 	})
-	if err := waiter.Wait(t.Context(), &awsec2.DescribeVolumesInput{VolumeIds: []string{vol}}, 5*time.Second); err != nil {
+	if err := waiter.Wait(ctx, &awsec2.DescribeVolumesInput{VolumeIds: []string{vol}}, 5*time.Second); err != nil {
 		t.Fatalf("waiting for deletion: %v", err)
 	}
-	if got := describeVolume(t, c, vol); got.State != types.VolumeStateDeleted {
-		t.Errorf("volume = %s, want deleted", got.State)
+	if err := s.ForgetVolume(region, vol); !errors.Is(err, ec2.ErrNotFound) {
+		t.Errorf("ForgetVolume of a volume already gone = %v, want ErrNotFound", err)
+	}
+
+	seeded, err := s.PutVolume(region, ec2.Volume{State: "deleted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if got := describeVolume(t, c, seeded.VolumeID); got.State != types.VolumeStateDeleted {
+			t.Fatalf("seeded deleted volume = %s", got.State)
+		}
+	}
+	if err := s.ForgetVolume(region, seeded.VolumeID); err != nil {
+		t.Fatalf("ForgetVolume of a seeded deleted volume: %v", err)
+	}
+	_, err = c.DescribeVolumes(ctx, &awsec2.DescribeVolumesInput{VolumeIds: []string{seeded.VolumeID}})
+	wantCode(t, "describe a forgotten seeded volume", err, "InvalidVolume.NotFound")
+}
+
+func TestHeldDeleteEndsWithTheVolumeGone(t *testing.T) {
+	s := ec2.New(ec2.WithSettleAfter(1))
+	c := newClient(t, s)
+	ctx := t.Context()
+	vol := createVolume(t, c, 10)
+	s.Settle()
+	if _, err := c.DeleteVolume(ctx, &awsec2.DeleteVolumeInput{VolumeId: aws.String(vol)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Volumes(); len(got) != 1 || got[0].State != "deleting" {
+		t.Fatalf("Volumes() while the delete is held = %+v", got)
+	}
+	if got := describeVolume(t, c, vol); got.State != types.VolumeStateDeleting {
+		t.Fatalf("volume while deleting = %s", got.State)
+	}
+	_, err := c.DescribeVolumes(ctx, &awsec2.DescribeVolumesInput{VolumeIds: []string{vol}})
+	wantCode(t, "describe the volume as its delete completes", err, "InvalidVolume.NotFound")
+
+	s = ec2.New(ec2.WithSettleAfter(-1))
+	c = newClient(t, s)
+	vol = createVolume(t, c, 10)
+	s.Settle()
+	if _, err := c.DeleteVolume(ctx, &awsec2.DeleteVolumeInput{VolumeId: aws.String(vol)}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if got := describeVolume(t, c, vol); got.State != types.VolumeStateDeleting {
+			t.Fatalf("volume while deleting = %s", got.State)
+		}
+	}
+	s.Settle()
+	_, err = c.DescribeVolumes(ctx, &awsec2.DescribeVolumesInput{VolumeIds: []string{vol}})
+	wantCode(t, "describe the volume after Settle", err, "InvalidVolume.NotFound")
+	if got := s.Volumes(); len(got) != 0 {
+		t.Errorf("Volumes() after Settle = %+v, want none", got)
 	}
 }
 
-func TestDeleteOnTerminationLeavesTheVolumeDeleted(t *testing.T) {
-	s := ec2.New()
+func TestDeletedVolumesVisibleForSomeReads(t *testing.T) {
+	s := ec2.New(ec2.WithDeletedVolumesVisible(2))
 	c := newClient(t, s)
-	inst := run(t, c, runInput(putImage(t, s, ec2.Image{})))[0]
-	id := aws.ToString(inst.InstanceId)
-	root := aws.ToString(describeInstance(t, c, id).BlockDeviceMappings[0].Ebs.VolumeId)
-	if _, err := c.TerminateInstances(t.Context(), &awsec2.TerminateInstancesInput{InstanceIds: []string{id}}); err != nil {
+	ctx := t.Context()
+	vol, other := createVolume(t, c, 10), createVolume(t, c, 10)
+	describeVolume(t, c, vol)
+	if _, err := c.DeleteVolume(ctx, &awsec2.DeleteVolumeInput{VolumeId: aws.String(vol)}); err != nil {
 		t.Fatal(err)
 	}
-	describeInstance(t, c, id)
-	got := describeVolume(t, c, root)
-	if got.State != types.VolumeStateDeleted || len(got.Attachments) != 0 {
-		t.Fatalf("root volume after termination = %s %+v, want deleted and detached", got.State, got.Attachments)
+	describeVolume(t, c, other)
+	if got := describeVolume(t, c, vol); got.State != types.VolumeStateDeleted {
+		t.Fatalf("first read = %s, want deleted", got.State)
 	}
-	if ids := volumeIDs(t, c, filter("status", "deleted")); !slices.Equal(ids, []string{root}) {
-		t.Errorf("deleted volumes = %v", ids)
+	if got := volumeIDs(t, c, filter("status", "deleted")); !slices.Equal(got, []string{vol}) {
+		t.Fatalf("second read, a listing = %v, want %s", got, vol)
+	}
+	_, err := c.DescribeVolumes(ctx, &awsec2.DescribeVolumesInput{VolumeIds: []string{vol}})
+	wantCode(t, "a third read", err, "InvalidVolume.NotFound")
+	if got := s.Volumes(); len(got) != 1 || got[0].VolumeID != other {
+		t.Errorf("Volumes() = %+v, want only %s", got, other)
+	}
+
+	s = ec2.New(ec2.WithSettleAfter(1), ec2.WithDeletedVolumesVisible(1))
+	c = newClient(t, s)
+	vol = createVolume(t, c, 10)
+	s.Settle()
+	if _, err := c.DeleteVolume(ctx, &awsec2.DeleteVolumeInput{VolumeId: aws.String(vol)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []types.VolumeState{types.VolumeStateDeleting, types.VolumeStateDeleted} {
+		if got := describeVolume(t, c, vol); got.State != want {
+			t.Fatalf("volume = %s, want %s", got.State, want)
+		}
+	}
+	_, err = c.DescribeVolumes(ctx, &awsec2.DescribeVolumesInput{VolumeIds: []string{vol}})
+	wantCode(t, "the read after the one that saw it deleted", err, "InvalidVolume.NotFound")
+}
+
+func TestDeleteOnTerminationReclaimsTheVolume(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		opts    []ec2.Option
+		visible bool
+	}{
+		{"by default", nil, false},
+		{"kept visible for one read", []ec2.Option{ec2.WithDeletedVolumesVisible(1)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := ec2.New(tc.opts...)
+			c := newClient(t, s)
+			id := aws.ToString(run(t, c, runInput(putImage(t, s, ec2.Image{})))[0].InstanceId)
+			root := aws.ToString(describeInstance(t, c, id).BlockDeviceMappings[0].Ebs.VolumeId)
+			if _, err := c.TerminateInstances(t.Context(), &awsec2.TerminateInstancesInput{InstanceIds: []string{id}}); err != nil {
+				t.Fatal(err)
+			}
+			describeInstance(t, c, id)
+			if tc.visible {
+				if got := describeVolume(t, c, root); got.State != types.VolumeStateDeleted || len(got.Attachments) != 0 {
+					t.Fatalf("root volume after termination = %s %+v, want deleted and detached", got.State, got.Attachments)
+				}
+			}
+			_, err := c.DescribeVolumes(t.Context(), &awsec2.DescribeVolumesInput{VolumeIds: []string{root}})
+			wantCode(t, "describe the reclaimed root volume", err, "InvalidVolume.NotFound")
+			if got := s.Volumes(); len(got) != 0 {
+				t.Errorf("Volumes() = %+v, want none", got)
+			}
+		})
 	}
 }
 

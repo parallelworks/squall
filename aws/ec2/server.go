@@ -346,7 +346,10 @@ type Server struct {
 	policy       *access.Policy
 	addressLimit int
 	settleAfter  int
-	zones        map[string][]string
+	// deletedVolumeReads is how many describes list a volume once its delete
+	// completes; see WithDeletedVolumesVisible.
+	deletedVolumeReads int
+	zones              map[string][]string
 	// allDefaultVPCs gives every region a default VPC, and defaultVPCRegions
 	// the regions it names.
 	allDefaultVPCs    bool

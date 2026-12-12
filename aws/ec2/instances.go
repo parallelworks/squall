@@ -436,7 +436,7 @@ func (s *Server) settle(rs *regionState, inst *Instance) {
 		deleted := vol.DeleteOnTermination
 		vol.detach()
 		if deleted {
-			vol.State = stateDeleted
+			s.finishDelete(rs, vol)
 		}
 	}
 }
@@ -1331,8 +1331,9 @@ func (s *Server) LookupInstance(region, id string) (Instance, bool) {
 
 // Settle completes every transition in progress, as enough describes would:
 // pending instances run, stopping ones stop, shutting-down ones terminate,
-// volumes finish creating, attaching and detaching, snapshots complete, and
-// NAT gateways and transit gateway attachments finish creating or deleting.
+// volumes finish creating, deleting, attaching and detaching, snapshots
+// complete or fail, and NAT gateways and transit gateway attachments finish
+// creating or deleting.
 func (s *Server) Settle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1341,7 +1342,7 @@ func (s *Server) Settle() {
 			s.settle(rs, inst)
 		}
 		for _, vol := range rs.volumes {
-			vol.settle()
+			s.settleVolume(rs, vol)
 		}
 		for _, snap := range rs.snapshots {
 			snap.settle()

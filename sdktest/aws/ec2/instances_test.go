@@ -71,11 +71,6 @@ func ids(insts []types.Instance) []string {
 	return out
 }
 
-// undeleted drops the deleted volumes, which stay visible until forgotten.
-func undeleted(vols []ec2.Volume) []ec2.Volume {
-	return slices.DeleteFunc(vols, func(v ec2.Volume) bool { return v.State == "deleted" })
-}
-
 func TestRunAndDescribeInstances(t *testing.T) {
 	s := ec2.New()
 	c := newClient(t, s)
@@ -229,7 +224,7 @@ func TestInstanceWaiters(t *testing.T) {
 	if len(inst.NetworkInterfaces) != 0 || inst.PrivateIpAddress != nil || len(inst.BlockDeviceMappings) != 0 {
 		t.Fatalf("a terminated instance = %+v, want no interface or volumes", inst)
 	}
-	if n, v := len(s.NetworkInterfaces()), len(undeleted(s.Volumes())); n != 0 || v != 0 {
+	if n, v := len(s.NetworkInterfaces()), len(s.Volumes()); n != 0 || v != 0 {
 		t.Fatalf("%d interfaces and %d volumes left, want those deleted on termination gone", n, v)
 	}
 	again, err := c.TerminateInstances(t.Context(), &awsec2.TerminateInstancesInput{InstanceIds: []string{id}})
@@ -756,7 +751,7 @@ func TestImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Settle()
-	left := undeleted(s.Volumes())
+	left := s.Volumes()
 	if len(left) != 2 || left[0].State != "available" || left[1].State != "available" {
 		t.Fatalf("volumes after termination = %+v, want the two not deleted on termination, available", left)
 	}

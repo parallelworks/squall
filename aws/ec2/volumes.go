@@ -60,6 +60,20 @@ type Volume struct {
 	wait int
 	// fail makes a creating volume settle in the error state.
 	fail bool
+	// reads is how many more describes list a deleted volume, or negative
+	// for every describe until it is forgotten.
+	reads int
+}
+
+// WithDeletedVolumesVisible keeps a deleted volume listed by DescribeVolumes,
+// in the deleted state, for n describes after its delete completes, counting
+// each call that names it or names no IDs, or with a negative n until
+// [Server.ForgetVolume]. Then it is gone. The default, 0, removes a volume as
+// its delete completes, so describes answer InvalidVolume.NotFound for it.
+// EC2 documents the deleted state but not how long a deleted volume stays
+// visible, and the SDK's VolumeDeleted waiter accepts either answer.
+func WithDeletedVolumesVisible(n int) Option {
+	return func(s *Server) { s.deletedVolumeReads = n }
 }
 
 func (vol *Volume) clone() Volume {
@@ -73,21 +87,51 @@ func (vol *Volume) detach() {
 	vol.AttachTime, vol.DeleteOnTermination, vol.wait = time.Time{}, false, 0
 }
 
-// settle completes the volume's creation, deletion, attachment or detachment.
+// settle completes the volume's creation, attachment or detachment.
 func (vol *Volume) settle() {
 	switch {
 	case vol.State == volumeCreating && vol.fail:
 		vol.State = volumeError
 	case vol.State == volumeCreating:
 		vol.State = statusAvailable
-	case vol.State == stateDeleting:
-		vol.State = stateDeleted
 	case vol.AttachmentState == attachmentAttaching:
 		vol.AttachmentState = attachmentAttached
 	case vol.AttachmentState == attachmentDetaching:
 		vol.detach()
 	}
 	vol.wait = 0
+}
+
+// settleVolume completes the volume's transition, its deletion included. The
+// caller holds s.mu.
+func (s *Server) settleVolume(rs *regionState, vol *Volume) {
+	if vol.State == stateDeleting {
+		s.finishDelete(rs, vol)
+		return
+	}
+	vol.settle()
+}
+
+// finishDelete completes the deletion of vol: it is gone, unless
+// WithDeletedVolumesVisible keeps it listed as deleted. The caller holds s.mu.
+func (s *Server) finishDelete(rs *regionState, vol *Volume) {
+	if s.deletedVolumeReads == 0 {
+		delete(rs.volumes, vol.VolumeID)
+		return
+	}
+	vol.State, vol.wait, vol.reads = stateDeleted, 0, s.deletedVolumeReads
+}
+
+// readDeleted counts a describe that covers the deleted vol, removing it once
+// it has been listed as often as WithDeletedVolumesVisible allows. The caller
+// holds s.mu.
+func (rs *regionState) readDeleted(vol *Volume) {
+	if vol.reads > 0 {
+		vol.reads--
+		if vol.reads == 0 {
+			delete(rs.volumes, vol.VolumeID)
+		}
+	}
 }
 
 func (vol *Volume) transitional() bool {
@@ -97,7 +141,7 @@ func (vol *Volume) transitional() bool {
 
 // advanceVolume counts a describe of vol, settling it once enough have seen
 // it in a transitional state. The caller holds s.mu.
-func (s *Server) advanceVolume(vol *Volume) {
+func (s *Server) advanceVolume(rs *regionState, vol *Volume) {
 	if !vol.transitional() || s.settleAfter < 0 {
 		return
 	}
@@ -105,7 +149,7 @@ func (s *Server) advanceVolume(vol *Volume) {
 		vol.wait--
 		return
 	}
-	vol.settle()
+	s.settleVolume(rs, vol)
 }
 
 // checkVolume rejects IOPS and throughput that m's volume type does not take, as EC2 does, rather than adjusting them.
@@ -378,13 +422,27 @@ func (s *Server) describeVolumes(c *call) (response, *apiError) {
 			return nil, volumeNotFound(id)
 		}
 	}
-	var matched []*Volume
+	var covered []*Volume
 	for _, id := range slices.Sorted(maps.Keys(rs.volumes)) {
 		if len(ids) > 0 && !slices.Contains(ids, id) {
 			continue
 		}
 		vol := rs.volumes[id]
-		s.advanceVolume(vol)
+		s.advanceVolume(rs, vol)
+		if _, ok := rs.volumes[id]; ok {
+			covered = append(covered, vol)
+		}
+	}
+	for _, id := range ids {
+		if _, ok := rs.volumes[id]; !ok {
+			return nil, volumeNotFound(id)
+		}
+	}
+	var matched []*Volume
+	for _, vol := range covered {
+		if vol.State == stateDeleted {
+			rs.readDeleted(vol)
+		}
 		if matchFilters(filters, volumeFields(vol)) {
 			matched = append(matched, vol)
 		}
@@ -421,6 +479,9 @@ func (s *Server) deleteVolume(c *call) (response, *apiError) {
 		return nil, volumeIncorrectState(vol)
 	}
 	vol.State, vol.wait = stateDeleting, max(s.settleAfter, 0)
+	if s.settleAfter == 0 {
+		s.finishDelete(rs, vol)
+	}
 	return &returnResponse{Return: true}, nil
 }
 
@@ -510,8 +571,9 @@ func (s *Server) detachVolume(c *call) (response, *apiError) {
 	return &volumeAttachmentResponse{volumeAttachmentXML: vol.attachmentXML()}, nil
 }
 
-// Volumes returns every volume the server holds, deleted ones included,
-// ordered by region and ID.
+// Volumes returns every volume the server holds, ordered by region and ID: a
+// deleted one only while [WithDeletedVolumesVisible] or [Server.PutVolume]
+// keeps it listed.
 func (s *Server) Volumes() []Volume {
 	return collect(s, func(rs *regionState) map[string]*Volume { return rs.volumes }, (*Volume).clone)
 }
@@ -598,9 +660,10 @@ func (s *Server) copyVolumes(c *call) (response, *apiError) {
 // leaves empty: the ID, the zone (the region with "a" appended), the size
 // (8 GiB), the type (gp2) with its IOPS and throughput, the creation time
 // and the state, available. A creating or deleting volume settles as one a
-// call made would. It does not attach volumes, so vol cannot be in use. Use
-// it to set up state, such as a copy of another volume, by SourceVolumeID,
-// or a volume whose creation failed.
+// call made would, and a deleted one stays listed until
+// [Server.ForgetVolume]. It does not attach volumes, so vol cannot be in use.
+// Use it to set up state, such as a copy of another volume, by
+// SourceVolumeID, or a volume whose creation failed.
 func (s *Server) PutVolume(region string, vol Volume) (Volume, error) {
 	switch {
 	case vol.VolumeID != "" && !strings.HasPrefix(vol.VolumeID, "vol-"):
@@ -633,17 +696,21 @@ func (s *Server) PutVolume(region string, vol Volume) (Volume, error) {
 	if vol.VolumeID == "" {
 		vol.VolumeID = unusedID(s, "vol", rs.volumes)
 	}
-	vol.wait = 0
+	vol.wait, vol.reads = 0, 0
 	if vol.transitional() {
 		vol.wait = max(s.settleAfter, 0)
+	}
+	if vol.State == stateDeleted {
+		vol.reads = -1
 	}
 	stored := vol
 	rs.volumes[vol.VolumeID] = &stored
 	return stored.clone(), nil
 }
 
-// ForgetVolume removes the deleted volume with id in region, as EC2 does
-// some time after it is deleted.
+// ForgetVolume removes the deleted volume with id in region, which
+// [WithDeletedVolumesVisible] or [Server.PutVolume] keeps listed, as EC2
+// drops a deleted volume some time after it is deleted.
 func (s *Server) ForgetVolume(region, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

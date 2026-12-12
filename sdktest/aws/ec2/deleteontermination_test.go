@@ -91,7 +91,7 @@ func TestModifyDeleteOnTerminationOfAttachedVolumes(t *testing.T) {
 	for _, v := range s.Volumes() {
 		left[v.VolumeID] = v.State
 	}
-	if left[goes] != "deleted" || left[stays] != "available" || left[root] != "available" || len(left) != 3 {
+	if _, ok := left[goes]; ok || left[stays] != "available" || left[root] != "available" || len(left) != 2 {
 		t.Fatalf("volumes after termination = %v; want %s and %s available, %s deleted", left, stays, root, goes)
 	}
 }
