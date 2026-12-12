@@ -364,6 +364,9 @@ func (s *Server) registerRoutes() {
 	s.route("POST "+bucket+"/lockRetentionPolicy", "storage.buckets.lockRetentionPolicy", s.lockRetentionPolicy, bucketTarget,
 		"ifMetagenerationMatch")
 	s.route("POST "+bucket+"/restore", "storage.buckets.restore", s.restoreBucket, bucketTarget, "generation", "projection")
+	s.route("GET "+bucket+"/iam", "storage.buckets.getIamPolicy", s.getBucketPolicy, bucketTarget, "optionsRequestedPolicyVersion")
+	s.route("PUT "+bucket+"/iam", "storage.buckets.setIamPolicy", s.setBucketPolicy, bucketTarget)
+	s.route("GET "+bucket+"/iam/testPermissions", "storage.buckets.testIamPermissions", s.testBucketPermissions, bucketTarget, "permissions")
 	s.route("POST "+bucket+"/managedFolders", "storage.managedFolders.insert", s.insertFolder, folderInsertTarget)
 	s.route("GET "+bucket+"/managedFolders", "storage.managedFolders.list", s.listFolders, nil,
 		"prefix", "pageToken", "pageSize", "maxResults")

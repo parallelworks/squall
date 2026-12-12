@@ -125,6 +125,9 @@ type bucket struct {
 	nextPurge time.Time
 	// hardDelete is when a soft-deleted bucket goes for good.
 	hardDelete time.Time
+	bindings   []Binding
+	// policyGen counts the bucket's IAM policies, for their etags.
+	policyGen uint64
 }
 
 func (b *bucket) clone() Bucket {
@@ -616,8 +619,9 @@ func (s *Server) store(b Bucket) (*bucket, *apiError) {
 	if len(b.Labels) == 0 {
 		b.Labels = nil
 	}
-	stored := &bucket{Bucket: b, objects: map[string][]*Object{}}
+	stored := &bucket{Bucket: b, objects: map[string][]*Object{}, policyGen: 1}
 	stored.Bucket = stored.clone()
+	stored.bindings = defaultBindings(b.Project, stored.uniformAccess())
 	recordSoftDelete(stored, t)
 	s.buckets[b.Name] = stored
 	return stored, nil
@@ -788,6 +792,9 @@ func nextIamConfiguration(b *bucket, uniform *bool, publicAccess string, t time.
 		}
 		if locked, err := time.Parse(time.RFC3339, b.IamConfiguration.UniformBucketLevelAccess.LockedTime); err == nil && !t.Before(locked) {
 			return nil, invalid("Uniform bucket-level access cannot be disabled after it has been enabled for 90 days.")
+		}
+		if conditional(b.bindings) {
+			return nil, invalid("Uniform bucket-level access cannot be disabled while the bucket's IAM policy has conditions.")
 		}
 	}
 	return iamConfiguration(*uniform, next.PublicAccessPrevention, t), nil
