@@ -99,7 +99,7 @@ func (s *Server) currentTags(r *http.Request) map[string]any {
 
 // matchKey returns the key of m that is name without regard to case, the
 // first in byte order when several are, or "" when none is.
-func matchKey(m map[string]any, name string) string {
+func matchKey[V any](m map[string]V, name string) string {
 	match := ""
 	for k := range m {
 		if strings.EqualFold(k, name) && (match == "" || k < match) {
