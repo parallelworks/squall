@@ -1,15 +1,16 @@
 // Package route53 is a stand-in for the Amazon Route 53 API, for testing code
-// that manages private DNS through the official SDKs.
+// that manages public and private DNS through the official SDKs.
 //
-// [Server] is an [http.Handler] that keeps private hosted zones and their
-// record sets in memory and answers the Route 53 REST API under /2013-04-01/,
-// in Route 53's XML. Serve it with [net/http/httptest] and point a client at
-// it with the SDK's base endpoint setting, or the AWS_ENDPOINT_URL_ROUTE_53 or
-// AWS_ENDPOINT_URL environment variable, and any static credentials. A
-// [fault.Injector] makes chosen calls fail, including after they took effect,
-// so tests can check that code which retries converges.
+// [Server] is an [http.Handler] that keeps public and private hosted zones and
+// their record sets in memory and answers the Route 53 REST API under
+// /2013-04-01/, in Route 53's XML. Serve it with [net/http/httptest] and point
+// a client at it with the SDK's base endpoint setting, or the
+// AWS_ENDPOINT_URL_ROUTE_53 or AWS_ENDPOINT_URL environment variable, and any
+// static credentials. A [fault.Injector] makes chosen calls fail, including
+// after they took effect, so tests can check that code which retries
+// converges. [Server.PutHostedZone] sets up zones without calls.
 //
-// It covers hosted zones (CreateHostedZone, GetHostedZone,
+// It covers hosted zones (CreateHostedZone, GetHostedZone, ListHostedZones,
 // ListHostedZonesByName, DeleteHostedZone), their VPC associations
 // (AssociateVPCWithHostedZone, DisassociateVPCFromHostedZone), their tags
 // (ChangeTagsForResource, ListTagsForResource), their record sets
@@ -19,23 +20,31 @@
 //
 //   - Signatures are not checked, and a request needs none. There is one
 //     account.
-//   - Only private hosted zones are supported: CreateHostedZone needs a VPC,
-//     and fails with InvalidInput without one or with a DelegationSetId.
-//     VPCs are any ID and region unless [WithVPCLookup] says which exist;
-//     one it does not know fails with InvalidVPCId.
-//   - A CallerReference stays taken after its zone is deleted, so reusing one
-//     always fails with HostedZoneAlreadyExists (inferred from the API
-//     reference's requirement that each be unique). A private zone whose name
-//     another zone associated with the same VPC has fails with
-//     ConflictingDomainExists, as does associating a VPC with a zone it is
-//     already associated with or with a second zone of the same name.
-//     DisassociateVPCFromHostedZone fails with VPCAssociationNotFound for a
-//     VPC the zone does not have, without looking the VPC up, and with
+//   - CreateHostedZone with a VPC makes a private zone and without one a
+//     public zone, whose delegation set holds four name servers, one each in
+//     .co.uk, .com, .org and .net. The first 512 public zones share none of
+//     them. Reusable delegation sets are not supported: a DelegationSetId
+//     fails with InvalidInput, as does PrivateZone without a VPC and, as in
+//     Route 53, EnablePublicDNSFallback for a public zone. VPCs are any ID
+//     and region unless [WithVPCLookup] says which exist; one it does not
+//     know fails with InvalidVPCId.
+//   - Zones may share a name: any number of public zones, and private ones in
+//     different VPCs. A CallerReference stays taken after its zone is
+//     deleted, so reusing one always fails with HostedZoneAlreadyExists
+//     (inferred from the API reference's requirement that each be unique). A
+//     private zone whose name another zone associated with the same VPC has
+//     fails with ConflictingDomainExists, as does associating a VPC with a
+//     zone it is already associated with or with a second zone of the same
+//     name. AssociateVPCWithHostedZone fails with PublicZoneVPCAssociation
+//     for a public zone. DisassociateVPCFromHostedZone fails with
+//     VPCAssociationNotFound for a VPC the zone does not have, a public
+//     zone's included, without looking the VPC up, and with
 //     LastVPCAssociation for the zone's only VPC.
 //   - Each zone starts with the SOA and NS record sets Route 53 creates, which
-//     ChangeResourceRecordSets may change with UPSERT but not delete.
-//     DeleteHostedZone fails with HostedZoneNotEmpty while any other record
-//     set remains.
+//     ChangeResourceRecordSets may change with UPSERT but not delete. A
+//     public zone's NS record set lists its delegation set's name servers,
+//     and every private zone's lists the same four. DeleteHostedZone fails
+//     with HostedZoneNotEmpty while any other record set remains.
 //   - Changes take effect at once: ChangeInfo is always INSYNC. The server
 //     keeps the last 10,000 changes for GetChange.
 //   - Record sets are simple ones, keyed by name and type: SetIdentifier and
@@ -50,7 +59,11 @@
 //     escapes, as Route 53 lists them, so "*" reads back as "\052".
 //     ListHostedZonesByName and ListResourceRecordSets order by name with
 //     its labels reversed, comparing label by label, then by hosted zone ID
-//     or record type.
+//     or record type. ListHostedZones, whose order Route 53 does not
+//     specify, orders by zone ID, and its marker is the first ID to list.
+//     Its hostedzonetype parameter takes PrivateHostedZone; delegationsetid
+//     is not supported. Zone lists return up to 100 zones a page, the
+//     default when maxitems is omitted and the most a larger one gets.
 //   - Tags apply only to hosted zones: a healthcheck resource fails with
 //     NoSuchHealthCheck. A call adds or removes up to 10 tags, and a zone
 //     holds up to 50; keys are 1 to 128 characters and values up to 256.
@@ -59,10 +72,10 @@
 //
 // [WithPolicy] grants the caller a set of IAM actions and refuses a call that
 // needs one it lacks with 403 AccessDenied, before any fault. Each operation
-// needs route53: and its name, and CreateHostedZone, AssociateVPCWithHostedZone
-// and DisassociateVPCFromHostedZone also need ec2:DescribeVpcs, with
-// CreateHostedZone needing route53:AssociateVPCWithHostedZone as well, as the
-// Route 53 permissions reference lists for private zones. Actions are not
+// needs route53: and its name, and AssociateVPCWithHostedZone and
+// DisassociateVPCFromHostedZone also need ec2:DescribeVpcs, as does
+// CreateHostedZone for a private zone, with route53:AssociateVPCWithHostedZone
+// as well, as the Route 53 permissions reference lists them. Actions are not
 // checked against the resources they act on or against condition keys: a
 // grant covers every resource.
 //
@@ -70,11 +83,12 @@
 // "route53.CreateHostedZone". A call's resource is the hosted zone ID it acts
 // on, without the "/hostedzone/" prefix, the zone's name for
 // CreateHostedZone, such as "example.internal.", the change ID for GetChange,
-// and empty for ListHostedZonesByName. Route 53 has no long-running
-// operations, so [fault.ModeFailOperation] fails a call as [fault.ModeReject]
-// does. A fault's Reason is the error code, except that the fault package's
-// generic reasons become InternalFailure, ServiceUnavailable (for 503) and
-// Throttling (always 400, as Route 53 throttles).
+// and empty for ListHostedZones and ListHostedZonesByName. Route 53 has no
+// long-running operations, so [fault.ModeFailOperation] fails a call as
+// [fault.ModeReject] does. A fault's Reason is the error code, except that
+// the fault package's generic reasons become InternalFailure,
+// ServiceUnavailable (for 503) and Throttling (always 400, as Route 53
+// throttles).
 //
 // A lost response aborts the handler with [http.ErrAbortHandler] after
 // sending the response header, so the [http.Server] serving it closes the
@@ -117,12 +131,13 @@ type Server struct {
 	now      func() time.Time
 	requests atomic.Uint64
 
-	mu         sync.Mutex
-	zones      map[string]*zone
-	references map[string]string
-	changes    map[string]change
-	changeIDs  []string
-	nextID     uint64
+	mu          sync.Mutex
+	zones       map[string]*zone
+	references  map[string]string
+	changes     map[string]change
+	changeIDs   []string
+	nextID      uint64
+	delegations uint64
 }
 
 // Option configures a [Server].
@@ -183,14 +198,18 @@ type operation struct {
 
 func byID(c *call) string { return c.id }
 
+func noTarget(*call) string { return "" }
+
 // route picks the operation for a method and the path below /2013-04-01/.
 func (s *Server) route(method, path string, c *call) (operation, bool) {
 	parts := strings.Split(path, "/")
 	switch {
 	case method == http.MethodPost && path == "hostedzone":
 		return operation{"CreateHostedZone", nil, createTarget, s.createHostedZone}, true
+	case method == http.MethodGet && path == "hostedzone":
+		return operation{"ListHostedZones", []string{"hostedzonetype", "marker", "maxitems"}, noTarget, s.listHostedZones}, true
 	case method == http.MethodGet && path == "hostedzonesbyname":
-		return operation{"ListHostedZonesByName", []string{"dnsname", "hostedzoneid", "maxitems"}, func(*call) string { return "" }, s.listHostedZonesByName}, true
+		return operation{"ListHostedZonesByName", []string{"dnsname", "hostedzoneid", "maxitems"}, noTarget, s.listHostedZonesByName}, true
 	case len(parts) == 2 && parts[0] == "change" && method == http.MethodGet:
 		c.id = parts[1]
 		return operation{"GetChange", nil, byID, s.getChange}, true
@@ -234,7 +253,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	resource := op.target(c)
 	if s.policy != nil {
-		if missing := s.policy.Check(access.Call{Method: "route53." + op.name, Resource: resource, Needs: needs(op.name)}); missing != nil {
+		if missing := s.policy.Check(access.Call{Method: "route53." + op.name, Resource: resource, Needs: needs(op.name, c)}); missing != nil {
 			writeError(w, requestID, notAuthorized(missing[0], op.name, resource))
 			return
 		}
