@@ -166,6 +166,8 @@ func TestFaultsCanChooseTheirRPCCode(t *testing.T) {
 		{fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted), 10},
 		{fault.FailOperation(http.StatusInternalServerError), 13},
 		{fault.FailOperation(http.StatusInternalServerError).WithRPCCode(fault.CodeUnknown), 2},
+		{fault.Fault{Mode: fault.ModeFailOperation}.WithRPCCode(fault.CodeOK), 14},
+		{fault.FailOperation(http.StatusInternalServerError).WithRPCCode(17), 2},
 	} {
 		faults := fault.New().Add(fault.Rule{Method: "lustre.projects.locations.instances.create", Fault: tc.f})
 		s := lustre.New(lustre.WithFaults(faults))
@@ -184,6 +186,8 @@ func TestFaultsCanChooseTheirRPCCode(t *testing.T) {
 		{fault.Reject(http.StatusInternalServerError, "backendError").WithRPCCode(fault.CodeUnknown), http.StatusInternalServerError, "UNKNOWN"},
 		{fault.FailAfter(http.StatusInternalServerError).WithRPCCode(fault.CodeDataLoss), http.StatusInternalServerError, "DATA_LOSS"},
 		{fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeAborted), http.StatusConflict, "ABORTED"},
+		{fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeOK), http.StatusServiceUnavailable, "UNAVAILABLE"},
+		{fault.Reject(http.StatusInternalServerError, "backendError").WithRPCCode(17), http.StatusInternalServerError, "UNKNOWN"},
 	} {
 		faults := fault.New().Add(fault.Rule{Method: "lustre.projects.locations.instances.create", Fault: tc.f})
 		code, out := create(t, lustre.New(lustre.WithFaults(faults)), "a", body(9_000, 1000, ""))
@@ -252,15 +256,35 @@ func TestVisibleAfterUntilSettle(t *testing.T) {
 	}
 }
 
-func TestVisibleAfterLeavesAFailedCreateUnseen(t *testing.T) {
-	faults := fault.New().Add(fault.Rule{Method: "lustre.projects.locations.instances.create", Fault: fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted)})
+func TestAFailedCreateSkipsTheVisibilityWindow(t *testing.T) {
+	faults := fault.New().Add(fault.Rule{Method: "lustre.projects.locations.instances.create", Nth: 1, Fault: fault.FailOperation(http.StatusConflict).WithRPCCode(fault.CodeAborted)})
 	s := lustre.New(lustre.WithFaults(faults), lustre.WithVisibleAfter(2))
 	_, op := create(t, s, "a", body(9_000, 1000, ""))
 	if e, _ := op["error"].(map[string]any); op["done"] != true || e["code"] != 10.0 {
-		t.Fatalf("create = %v, want done with ABORTED", op)
+		t.Fatalf("create = %v, want done with ABORTED at once, though the window holds a create", op)
 	}
-	if code, _ := do(t, s, http.MethodGet, instances+"/a", ""); code != http.StatusNotFound {
-		t.Errorf("get = %d, want 404", code)
+	if code, out := create(t, s, "a", body(9_000, 1000, "")); code != http.StatusOK || out["done"] == true {
+		t.Errorf("create again = %d %v, want a create held in the window, not 409 from the failed one", code, out)
+	}
+}
+
+func TestASecondDeleteDuringAHeldDeleteAnswers404(t *testing.T) {
+	s := lustre.New(lustre.WithSettleAfter(-1))
+	create(t, s, "a", body(9_000, 1000, ""))
+	s.Settle()
+	_, first := do(t, s, http.MethodDelete, instances+"/a", "")
+	if in, _ := s.LookupInstance("p", "us-central1-a", "a"); first["done"] == true || in.State != lustre.StateDeleting {
+		t.Fatalf("first delete = %v, instance %+v; want it held DELETING", first, in)
+	}
+	code, out := do(t, s, http.MethodDelete, instances+"/a", "")
+	if e, _ := out["error"].(map[string]any); code != http.StatusNotFound || e["status"] != "NOT_FOUND" {
+		t.Errorf("second delete = %d %v, want 404 NOT_FOUND", code, out)
+	}
+	if _, ok := s.LookupInstance("p", "us-central1-a", "a"); ok {
+		t.Error("the instance outlived the second delete")
+	}
+	if _, op := do(t, s, http.MethodGet, "/v1/"+first["name"].(string), ""); op["done"] != true || op["error"] != nil {
+		t.Errorf("first delete's operation = %v, want done", op)
 	}
 }
 

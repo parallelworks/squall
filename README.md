@@ -20,7 +20,7 @@ failure replays from its seed.
 
 | Package | What it does |
 | --- | --- |
-| [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. On Google stand-ins a fault can choose the `google.rpc.Code` it ends with, such as `ABORTED` or `UNKNOWN`, which an HTTP status alone cannot name. |
+| [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. On the Google stand-ins that report a `google.rpc.Code` (Managed Lustre, Service Networking, Service Usage, Resource Manager and BigQuery) a fault can choose the code it ends with, such as `ABORTED` or `UNKNOWN`, which an HTTP status alone cannot name. |
 | [`access`](https://pkg.go.dev/github.com/parallelworks/squall/access) | Grants a set of permissions (Google Cloud IAM permissions, AWS IAM actions, Azure RBAC actions or OpenStack policy rules) and refuses calls that need one it lacks, with the error the cloud answers, including those a request's fields add and Azure's linked checks. Reports which permissions were needed but missing and which were granted but never used. |
 | [`aws/cur`](https://pkg.go.dev/github.com/parallelworks/squall/aws/cur) | AWS Cost and Usage Reports: report definitions (put with the API's field rules, a per-account limit and a check that the S3 bucket's policy allows report delivery, describe with pages, delete). |
 | [`aws/ec2`](https://pkg.go.dev/github.com/parallelworks/squall/aws/ec2) | Amazon EC2: instances (run with client tokens, describe with filters and pages, start, stop, terminate, change type or which attached volumes terminating deletes), images (describe, register from snapshots, deregister), instance types, EBS volumes (create, describe, attach, detach, delete), EBS snapshots (create, copy across regions, describe with filters and pages, delete), placement groups, tags, Elastic IP addresses (allocate, describe, release, associate with an interface or instance, disassociate), network interfaces (create with client tokens, describe, delete), and VPC networking: VPCs and their DNS attributes, subnets, availability zones, internet gateways (create, attach, detach, delete), NAT gateways on Elastic IP addresses, route tables with their routes and subnet associations, DHCP options, security groups (create, describe groups and rules with filters and pages, authorize and revoke ingress and egress rules, delete) with each VPC's default group, and VPC attachments to transit gateways the test sets up, refusing deletes with dependencies as EC2 does. |
@@ -75,10 +75,11 @@ for seed := range uint64(100) {
 }
 ```
 
-A Google stand-in reports a failure's `google.rpc.Code` by Google's mapping of
-its HTTP status, so a failed operation with 409 ends `ALREADY_EXISTS` and one
-with 500 ends `INTERNAL`. `WithRPCCode` chooses another code, such as
-`ABORTED`, which Google also sends as 409, or `UNKNOWN`, also sent as 500:
+Managed Lustre, Service Networking, Service Usage, Resource Manager and
+BigQuery report a failure's `google.rpc.Code` by Google's mapping of its HTTP
+status, so a failed operation with 409 ends `ALREADY_EXISTS` and one with 500
+ends `INTERNAL`. `WithRPCCode` chooses another code, such as `ABORTED`, which
+Google also sends as 409, or `UNKNOWN`, also sent as 500:
 
 ```go
 faults := fault.New().Add(fault.Rule{
@@ -89,8 +90,11 @@ faults := fault.New().Add(fault.Rule{
 ```
 
 A rejected call names the chosen code as its error's status, though the REST
-clients derive a rejected call's code from its HTTP status. Compute Engine and
-Cloud Storage carry no `google.rpc.Code`, so they ignore it.
+clients derive a rejected call's code from its HTTP status. A code
+`google.rpc.Code` does not define is reported as `UNKNOWN`. Compute Engine and
+Cloud Storage carry no `google.rpc.Code`, so they ignore the chosen one; their
+clients derive a code from the HTTP status alone, so a 409 reaches them as
+`ABORTED`.
 
 To check that a list of required permissions is exact, grant only it and see
 what the code under test needed:
@@ -227,15 +231,26 @@ For Managed Lustre:
   API has no `FAILED` state: a failed create ends its operation in an error and
   leaves no instance.
 - `WithVisibleAfter(n)` keeps a new instance out of sight before that, as
-  Managed Lustre can until its control plane registers it: for `n` reads of it
-  or its operation, or until `Settle`, a get answers 404 `NOT_FOUND` and a list
-  leaves it out while its operation is not done. A create of the same ID
-  meanwhile answers 409 `ALREADY_EXISTS`, as AIP-133 directs; Managed Lustre
-  does not document the window, so that answer is inferred.
+  Managed Lustre can until its control plane registers it: for `n` gets of it
+  or reads of its operation, or until `Settle`, a get answers 404 `NOT_FOUND`,
+  a list leaves it out, and a patch or delete answers 404, while its operation
+  is not done. Lists, patches and deletes do not count as reads, so a caller
+  that only lists sees the instance only once gets, operation reads or
+  `Settle` reveal it. A create of the same ID meanwhile answers 409
+  `ALREADY_EXISTS`, as AIP-133 directs; Managed Lustre does not document the
+  window, so that answer is inferred.
 - A delete of an instance already being deleted finishes that delete and
   answers 404. Managed Lustre does not document its answer, which may be 400
-  `FAILED_PRECONDITION`; a test can script that with
-  `fault.Reject(400, "").WithRPCCode(fault.CodeFailedPrecondition)`.
+  `FAILED_PRECONDITION`; a test can script that for the second delete:
+
+  ```go
+  fault.Rule{
+  	Method: "lustre.projects.locations.instances.delete",
+  	Nth:    2,
+  	Fault: fault.Reject(http.StatusBadRequest, "").
+  		WithRPCCode(fault.CodeFailedPrecondition).WithMessage("instance is being deleted"),
+  }
+  ```
 - Instance IDs, filesystem names, networks, labels and root squash options are
   checked as the API documents them, and `capacityGib` against its throughput
   tier's minimum, maximum and step, the step growing above the tier's

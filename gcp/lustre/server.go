@@ -30,9 +30,12 @@
 //     google.rpc.Code [fault.Fault.WithRPCCode] chooses.
 //   - [WithVisibleAfter] keeps a new instance out of sight before that, as
 //     Managed Lustre can until its control plane registers the instance: for
-//     n reads of it or its operation, or until [Server.Settle], a get answers
-//     404 NOT_FOUND, a list leaves it out, and a patch or delete answers 404,
-//     while its operation is not done. A create of the same ID meanwhile
+//     n gets of it or reads of its operation, or until [Server.Settle], a get
+//     answers 404 NOT_FOUND, a list leaves it out, and a patch or delete
+//     answers 404, while its operation is not done. Lists, patches and
+//     deletes do not count as reads, so a caller that only lists sees the
+//     instance only once gets, operation reads or Settle reveal it. A create
+//     of the same ID meanwhile
 //     answers 409 ALREADY_EXISTS, as AIP-133 directs for a name in use;
 //     Managed Lustre does not document the window, so that answer is
 //     inferred. [Server.Instances] and [Server.LookupInstance] show the
@@ -40,7 +43,8 @@
 //   - A delete of an instance whose delete is in progress finishes that
 //     delete first and answers 404 NOT_FOUND. Managed Lustre does not
 //     document what it answers; it may refuse with 400 FAILED_PRECONDITION
-//     instead, which a test can script with [fault.Reject] and
+//     instead, which a test can script with a [fault.Rule] for the delete
+//     method with Nth 2 and a [fault.Reject] given that code by
 //     [fault.Fault.WithRPCCode].
 //   - A call that repeats an earlier call's requestId in the same project,
 //     for the same method, gets that call's operation back without taking
@@ -173,7 +177,7 @@ func WithSettleAfter(n int) Option {
 	return func(s *Server) { s.settleAfter = n }
 }
 
-// WithVisibleAfter keeps a new instance out of sight for n reads of it or its operation, with its create not done (0, the default, shows it at once; a negative n waits for [Server.Settle]).
+// WithVisibleAfter keeps a new instance out of sight for n gets of it or reads of its operation, with its create not done (0, the default, shows it at once; a negative n waits for [Server.Settle]); a list does not count.
 func WithVisibleAfter(n int) Option {
 	return func(s *Server) { s.visibleAfter = n }
 }
