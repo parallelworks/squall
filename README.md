@@ -20,7 +20,7 @@ failure replays from its seed.
 
 | Package | What it does |
 | --- | --- |
-| [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. On the Google stand-ins that report a `google.rpc.Code` (Managed Lustre, Service Networking, Service Usage, Resource Manager and BigQuery) a fault can choose the code it ends with, such as `ABORTED` or `UNKNOWN`, which an HTTP status alone cannot name. |
+| [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. On the Google stand-ins that report a `google.rpc.Code` (Managed Lustre, Filestore, Service Networking, Service Usage, Resource Manager and BigQuery) a fault can choose the code it ends with, such as `ABORTED` or `UNKNOWN`, which an HTTP status alone cannot name. |
 | [`access`](https://pkg.go.dev/github.com/parallelworks/squall/access) | Grants a set of permissions (Google Cloud IAM permissions, AWS IAM actions, Azure RBAC actions or OpenStack policy rules) and refuses calls that need one it lacks, with the error the cloud answers, including those a request's fields add and Azure's linked checks. Reports which permissions were needed but missing and which were granted but never used. |
 | [`aws/cur`](https://pkg.go.dev/github.com/parallelworks/squall/aws/cur) | AWS Cost and Usage Reports: report definitions (put with the API's field rules, a per-account limit and a check that the S3 bucket's policy allows report delivery, describe with pages, delete). |
 | [`aws/ec2`](https://pkg.go.dev/github.com/parallelworks/squall/aws/ec2) | Amazon EC2: instances (run with client tokens, describe with filters and pages, start, stop, terminate, change type or which attached volumes terminating deletes), images (describe, register from snapshots, deregister), instance types, EBS volumes (create, describe, attach, detach, delete), EBS snapshots (create, copy across regions, describe with filters and pages, delete), placement groups, tags, Elastic IP addresses (allocate, describe, release, associate with an interface or instance, disassociate), network interfaces (create with client tokens, describe, delete), and VPC networking: VPCs and their DNS attributes, subnets, availability zones, internet gateways (create, attach, detach, delete), NAT gateways on Elastic IP addresses, route tables with their routes and subnet associations, DHCP options, security groups (create, describe groups and rules with filters and pages, authorize and revoke ingress and egress rules, delete) with each VPC's default group, and VPC attachments to transit gateways the test sets up, refusing deletes with dependencies as EC2 does. |
@@ -76,8 +76,8 @@ for seed := range uint64(100) {
 }
 ```
 
-Managed Lustre, Service Networking, Service Usage, Resource Manager and
-BigQuery report a failure's `google.rpc.Code` by Google's mapping of its HTTP
+Managed Lustre, Filestore, Service Networking, Service Usage, Resource Manager
+and BigQuery report a failure's `google.rpc.Code` by Google's mapping of its HTTP
 status, so a failed operation with 409 ends `ALREADY_EXISTS` and one with 500
 ends `INTERNAL`. `WithRPCCode` chooses another code, such as `ABORTED`, which
 Google also sends as 409, or `UNKNOWN`, also sent as 500:
@@ -313,7 +313,8 @@ For Filestore:
 - List takes no filter, which it rejects with 400; lists are ordered by name.
   Fault method names are the API's method IDs, such as
   `file.projects.locations.instances.create`, and a rule's `Resource` is the
-  path below `/v1/`, for a create the instance it makes.
+  path below `/v1/`, for a create the instance it makes. A failed create or
+  delete operation ends with the code `WithRPCCode` chooses, as above.
 
 For Amazon EC2:
 
