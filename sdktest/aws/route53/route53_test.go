@@ -180,7 +180,15 @@ func TestCreateHostedZoneErrors(t *testing.T) {
 		{"the same name in the same VPC", createInput("Example.Internal.", "new", vpcA), http.StatusBadRequest, "ConflictingDomainExists"},
 		{"an unknown VPC", createInput("other.internal", "new", "vpc-0missing"), http.StatusBadRequest, "InvalidVPCId"},
 		{"an invalid name", createInput("bad..name", "new", vpcA), http.StatusBadRequest, "InvalidDomainName"},
-		{"no VPC", &awsroute53.CreateHostedZoneInput{Name: aws.String("public.example"), CallerReference: aws.String("new")}, http.StatusBadRequest, "InvalidInput"},
+		{"a private zone without a VPC", &awsroute53.CreateHostedZoneInput{
+			Name: aws.String("public.example"), CallerReference: aws.String("new"), HostedZoneConfig: &types.HostedZoneConfig{PrivateZone: true},
+		}, http.StatusBadRequest, "InvalidInput"},
+		{"a reusable delegation set", &awsroute53.CreateHostedZoneInput{
+			Name: aws.String("public.example"), CallerReference: aws.String("new"), DelegationSetId: aws.String("N1PA6795SAMPLE"),
+		}, http.StatusBadRequest, "InvalidInput"},
+		{"public DNS fallback for a public zone", &awsroute53.CreateHostedZoneInput{
+			Name: aws.String("public.example"), CallerReference: aws.String("new"), EnablePublicDNSFallback: aws.Bool(true),
+		}, http.StatusBadRequest, "InvalidInput"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := c.CreateHostedZone(t.Context(), tc.in)
