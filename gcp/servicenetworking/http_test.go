@@ -62,6 +62,24 @@ func TestOperationsCanBeRead(t *testing.T) {
 	}
 }
 
+func TestLookupConnectionTakesTheProjectByNumberOrID(t *testing.T) {
+	s := servicenetworking.New(servicenetworking.WithProjectNumber("p", 123))
+	if code, _ := do(t, s, http.MethodPost, connections, `{"network":"projects/p/global/networks/n","reservedPeeringRanges":["r"]}`); code != http.StatusOK {
+		t.Fatalf("create = %d", code)
+	}
+	for _, network := range []string{"projects/p/global/networks/n", "projects/123/global/networks/n"} {
+		c, ok := s.LookupConnection(network)
+		if !ok || c.Network != "projects/123/global/networks/n" || c.ReservedPeeringRanges[0] != "r" {
+			t.Errorf("LookupConnection(%s) = %+v, %v", network, c, ok)
+		}
+	}
+	for _, network := range []string{"projects/p/global/networks/other", "n", ""} {
+		if c, ok := s.LookupConnection(network); ok {
+			t.Errorf("LookupConnection(%q) = %+v, want none", network, c)
+		}
+	}
+}
+
 func TestAFailedOperationEndsWithTheChosenCode(t *testing.T) {
 	for f, want := range map[fault.Fault]float64{
 		fault.FailOperation(http.StatusConflict):                                           6,

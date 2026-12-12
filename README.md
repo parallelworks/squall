@@ -20,7 +20,7 @@ failure replays from its seed.
 
 | Package | What it does |
 | --- | --- |
-| [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. On the Google stand-ins that report a `google.rpc.Code` (Managed Lustre, Service Networking, Service Usage, Resource Manager and BigQuery) a fault can choose the code it ends with, such as `ABORTED` or `UNKNOWN`, which an HTTP status alone cannot name. |
+| [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. On the Google stand-ins that report a `google.rpc.Code` (Managed Lustre, Filestore, Service Networking, Service Usage, Resource Manager and BigQuery) a fault can choose the code it ends with, such as `ABORTED` or `UNKNOWN`, which an HTTP status alone cannot name. |
 | [`access`](https://pkg.go.dev/github.com/parallelworks/squall/access) | Grants a set of permissions (Google Cloud IAM permissions, AWS IAM actions, Azure RBAC actions or OpenStack policy rules) and refuses calls that need one it lacks, with the error the cloud answers, including those a request's fields add and Azure's linked checks. Reports which permissions were needed but missing and which were granted but never used. |
 | [`aws/cur`](https://pkg.go.dev/github.com/parallelworks/squall/aws/cur) | AWS Cost and Usage Reports: report definitions (put with the API's field rules, a per-account limit and a check that the S3 bucket's policy allows report delivery, describe with pages, delete). |
 | [`aws/ec2`](https://pkg.go.dev/github.com/parallelworks/squall/aws/ec2) | Amazon EC2: instances (run with client tokens into a subnet, the default VPC or several network interfaces across an instance type's network cards, EFA included; describe with filters and pages, start, stop, terminate, change type or which attached volumes terminating deletes), images (describe, register from snapshots, deregister, or set up without a root device), instance types with their network cards and EFA support, EBS volumes (create, copy, describe, attach, detach, delete, optionally kept listed as `deleted`, or fail into `error`), EBS snapshots (create, copy across regions, describe with filters and pages, delete, or fail into `error`), placement groups (create, describe and delete, through `pending` and `deleting`), tags (create, delete, describe, with the reserved `aws:` tags AWS services set), Elastic IP addresses (allocate, describe, release, associate with an interface or instance, disassociate), network interfaces (create with client tokens, describe, delete, attaching and detaching), and VPC networking: default VPCs, VPCs and their DNS attributes, subnets and whether they map public IP addresses on launch, availability zones, internet gateways (create, attach, detach, delete), NAT gateways on Elastic IP addresses, route tables with their routes and subnet associations, DHCP options, security groups (create, describe groups and rules with filters and pages, authorize and revoke ingress and egress rules, delete) with each VPC's default group, and VPC attachments to transit gateways the test sets up, refusing deletes with dependencies as EC2 does. |
@@ -32,6 +32,7 @@ failure replays from its seed.
 | [`azure/graph`](https://pkg.go.dev/github.com/parallelworks/squall/azure/graph) | Microsoft Graph: the organization (list), a directory's domains (list) and users (create with Microsoft Entra's name and password rules, get by ID or user principal name, delete, permanently delete once deleted), with application permissions checked as Graph documents them. |
 | [`gcp/bigquery`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/bigquery) | BigQuery: datasets (insert with the API's ID and label rules, get, list with pages, patch friendly name, description and labels with etag checks, delete refusing a dataset that holds tables unless `deleteContents`), optionally refused in a project where a `gcp/serviceusage` server has not enabled the API. |
 | [`gcp/compute`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/compute) | Compute Engine: instances (bulkInsert, insert, get, list, aggregatedList, delete, stop, start, setLabels, setMachineType, addAccessConfig, attachDisk, detachDisk), disks (get, list, aggregatedList, insert, delete), snapshots (insert, get, list, delete), zones, regional addresses (get, list, insert, delete, setLabels) that are `RESERVING` while their insert runs, resource policies, instance templates, routes, custom mode VPC networks with their default route, subnetworks with secondary ranges, routers with Cloud NAT (insert, get, patch, delete, list, aggregatedList), firewalls, global addresses, likewise, including ranges for private services access, and zone, region and global operations (get, wait). |
+| [`gcp/filestore`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/filestore) | Filestore: instances (create with the API's tier, capacity, ID, file share, NFS export and network rules, get, list in a location or every location with pages, delete) that end in `ERROR` when their create fails, with blocks of addresses on their network that do not overlap, optionally checked against a `gcp/compute` server's networks and peered there, required to have a `gcp/servicenetworking` connection for private services access, and refused in a project where a `gcp/serviceusage` server has not enabled the API, and their long-running operations (get, list, delete, cancel). |
 | [`gcp/iam`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/iam) | IAM: service accounts (create with the API's account ID rules, get by email or unique ID under their project or `projects/-`, list with pages, delete, undelete within 30 days, enable, disable) and their keys (get, list by key type, delete), seeded by the test, in projects seeded by the test or held by a `gcp/resourcemanager` server. |
 | [`gcp/lustre`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/lustre) | Managed Lustre: instances (create with the API's capacity, tier, ID, filesystem, root squash and maintenance rules, get, list with filters on name, state, filesystem, network, description and labels, patch labels, description, gkeSupportEnabled and capacity, delete) and their long-running operations (get, list, delete, cancel). |
 | [`gcp/resourcemanager`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/resourcemanager) | Cloud Resource Manager: projects (get by ID or number, getIamPolicy, setIamPolicy with etag checks, testIamPermissions answered from the server's access policy), seeded by the test. |
@@ -78,8 +79,8 @@ for seed := range uint64(100) {
 }
 ```
 
-Managed Lustre, Service Networking, Service Usage, Resource Manager and
-BigQuery report a failure's `google.rpc.Code` by Google's mapping of its HTTP
+Managed Lustre, Filestore, Service Networking, Service Usage, Resource Manager
+and BigQuery report a failure's `google.rpc.Code` by Google's mapping of its HTTP
 status, so a failed operation with 409 ends `ALREADY_EXISTS` and one with 500
 ends `INTERNAL`. `WithRPCCode` chooses another code, such as `ABORTED`, which
 Google also sends as 409, or `UNKNOWN`, also sent as 500:
@@ -296,6 +297,43 @@ For Managed Lustre:
 - Fault method names are the API's method IDs, such as
   `lustre.projects.locations.instances.create`, and a rule's `Resource` is the
   path below `/v1/`, for a create the instance it makes.
+
+For Filestore:
+
+- Creates and deletes finish before the call that makes them returns, so the
+  SDK's `Wait` returns at once. `WithSettleAfter(n)` keeps the instance
+  `CREATING` or `DELETING`, with its operation not done, for `n` more reads of
+  it or its operation, or until the test calls `Settle`. A create whose
+  operation fails, as `fault.FailOperation` makes it, leaves the instance in
+  `ERROR` until it is deleted.
+- Tiers and capacities follow the instance creation guide, from `BASIC_HDD`'s
+  1 TiB to `ZONAL`'s 100 TiB in each tier's steps, and a tier is required.
+  Instance IDs, labels, the one file share and its NFS export options, and the
+  one network are checked as the API documents them; unset modes read back as
+  the API's defaults. `performanceConfig`, replication, tags, deletion
+  protection, Private Service Connect and restoring from a backup are rejected
+  with 400, so a `ZONAL` or `REGIONAL` instance below 1 TiB cannot be made.
+  Updates, snapshots and backups answer 404.
+- Each instance takes a block of addresses on its network (a /29 on a basic
+  tier, a /24 on `HIGH_SCALE_SSD` and a /26 on others), and its address is the
+  block's third. With `DIRECT_PEERING` the block is the `reservedIpRange` the
+  request gives or a free one in 10.0.0.0/8; with `PRIVATE_SERVICE_ACCESS` the
+  request names an allocated range, and the instance reads back the block it
+  took from it. `WithCompute` checks the network exists, keeps a block off its
+  subnetworks and allocated ranges, and peers the network compute holds while a
+  `DIRECT_PEERING` instance uses it. `WithServiceNetworking` requires a private
+  services access connection holding the named range. A create those checks
+  rule out ends its operation in `FAILED_PRECONDITION` and leaves no instance;
+  Filestore does not document its answer for a network that does not exist, so
+  that is inferred. A network whose project or name is malformed is rejected
+  with 400 `INVALID_ARGUMENT` before anything is looked up.
+- `WithServiceUsage` refuses calls in a project where a `gcp/serviceusage`
+  server has not enabled `file.googleapis.com`, with 403 `SERVICE_DISABLED`.
+- List takes no filter, which it rejects with 400; lists are ordered by name.
+  Fault method names are the API's method IDs, such as
+  `file.projects.locations.instances.create`, and a rule's `Resource` is the
+  path below `/v1/`, for a create the instance it makes. A failed create or
+  delete operation ends with the code `WithRPCCode` chooses, as above.
 
 For Amazon EC2:
 

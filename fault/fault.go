@@ -7,8 +7,8 @@
 // replays exactly.
 //
 // The Google stand-ins that report a google.rpc.Code, Managed Lustre
-// (gcp/lustre), Service Networking, Service Usage, Resource Manager and
-// BigQuery, map a failure's HTTP status to one as Google does: 409 is
+// (gcp/lustre), Filestore, Service Networking, Service Usage, Resource
+// Manager and BigQuery, map a failure's HTTP status to one as Google does: 409 is
 // ALREADY_EXISTS and 500 is INTERNAL. [Fault.WithRPCCode] chooses another
 // code for them, such as ABORTED, which Google also sends as 409, or UNKNOWN,
 // also sent as 500:
@@ -91,7 +91,8 @@ type Fault struct {
 	Message string
 	// RPCCode, when set, is the google.rpc.Code given in place of the one
 	// Status maps to, by the Google stand-ins that report one: Managed Lustre,
-	// Service Networking, Service Usage, Resource Manager and BigQuery.
+	// Filestore, Service Networking, Service Usage, Resource Manager and
+	// BigQuery.
 	// Compute Engine, Cloud Storage and the other stand-ins ignore it. A code
 	// google.rpc.Code does not define is reported as UNKNOWN.
 	RPCCode RPCCode
