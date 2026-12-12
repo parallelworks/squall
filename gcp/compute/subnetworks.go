@@ -160,7 +160,7 @@ func (s *Server) rangeConflict(network string, ranges []netip.Prefix) *apiError 
 		if conflict != nil || a.Network != network || a.Purpose != purposePeering {
 			return
 		}
-		theirs := netip.PrefixFrom(netip.MustParseAddr(a.Address), a.PrefixLength)
+		theirs := netip.PrefixFrom(netip.MustParseAddr(a.ip()), a.PrefixLength)
 		for _, ours := range ranges {
 			if ours.Overlaps(theirs) {
 				conflict = invalid("Invalid IPCidrRange: %s conflicts with the allocated IP range '%s' (%s).", ours, a.Name, theirs)
