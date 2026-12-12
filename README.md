@@ -252,10 +252,13 @@ For Filestore:
   request gives or a free one in 10.0.0.0/8; with `PRIVATE_SERVICE_ACCESS` the
   request names an allocated range, and the instance reads back the block it
   took from it. `WithCompute` checks the network exists, keeps a block off its
-  subnetworks and allocated ranges, and peers it while a `DIRECT_PEERING`
-  instance uses it. `WithServiceNetworking` requires a private services access
-  connection holding the named range. A create those checks rule out ends its
-  operation in `FAILED_PRECONDITION` and leaves no instance.
+  subnetworks and allocated ranges, and peers the network compute holds while a
+  `DIRECT_PEERING` instance uses it. `WithServiceNetworking` requires a private
+  services access connection holding the named range. A create those checks
+  rule out ends its operation in `FAILED_PRECONDITION` and leaves no instance;
+  Filestore does not document its answer for a network that does not exist, so
+  that is inferred. A network whose project or name is malformed is rejected
+  with 400 `INVALID_ARGUMENT` before anything is looked up.
 - `WithServiceUsage` refuses calls in a project where a `gcp/serviceusage`
   server has not enabled `file.googleapis.com`, with 403 `SERVICE_DISABLED`.
 - List takes no filter, which it rejects with 400; lists are ordered by name.

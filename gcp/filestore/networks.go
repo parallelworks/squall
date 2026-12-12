@@ -17,7 +17,11 @@ import (
 // networkRef is a VPC network an instance names.
 type networkRef struct{ project, name string }
 
-var networkNamePattern = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`)
+var (
+	networkNamePattern = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`)
+	// projectPattern is a project ID, which a domain may scope, or a project number.
+	projectPattern = regexp.MustCompile(`^([a-z][-a-z0-9.]*[a-z0-9]:)?([a-z]([-a-z0-9]*[a-z0-9])?|[0-9]+)$`)
+)
 
 // parseNetwork reads a network name in project, or projects/{project}/global/networks/{network}.
 func parseNetwork(project, ref string) (networkRef, bool) {
@@ -26,7 +30,7 @@ func parseNetwork(project, ref string) (networkRef, bool) {
 	}
 	rest, ok := strings.CutPrefix(ref, "projects/")
 	p, name, found := strings.Cut(rest, "/global/networks/")
-	if !ok || !found || p == "" || strings.Contains(p, "/") || !networkNamePattern.MatchString(name) {
+	if !ok || !found || !projectPattern.MatchString(p) || !networkNamePattern.MatchString(name) {
 		return networkRef{}, false
 	}
 	return networkRef{p, name}, true
@@ -80,13 +84,15 @@ func (t tierRule) checkNetwork(nc *NetworkConfig, project string, stored bool) *
 func (s *Server) connect(project string, inst *Instance) *apiError {
 	nc := &inst.Networks[0]
 	n, _ := parseNetwork(project, nc.Network)
-	var selfLink string
+	var (
+		held     networkRef
+		selfLink string
+	)
 	if s.compute != nil {
-		nw, ok := s.compute.LookupNetwork(n.project, n.name)
-		if !ok {
+		var ok bool
+		if held, selfLink, ok = s.computeNetwork(n); !ok {
 			return failedPrecondition("Network %s was not found.", n.path())
 		}
-		selfLink = nw.SelfLink
 	}
 	used := s.blocksOn(n, inst.Name)
 	pools := []netip.Prefix{defaultPool}
@@ -114,9 +120,21 @@ func (s *Server) connect(project string, inst *Instance) *apiError {
 	nc.ReservedIPRange = block.String()
 	if nc.ConnectMode == directPeering && s.compute != nil {
 		// It fails only when an earlier instance on the network made the peering.
-		_ = s.compute.AddPeering(n.project, n.name, peering(n, s.now()))
+		_ = s.compute.AddPeering(held.project, held.name, peering(held, s.now()))
 	}
 	return nil
+}
+
+// computeNetwork is the network n names as the compute server holds it, by its own project and name, with its
+// selfLink, so what Filestore peers is the network compute has rather than the request's spelling of it.
+func (s *Server) computeNetwork(n networkRef) (networkRef, string, bool) {
+	nw, ok := s.compute.LookupNetwork(n.project, n.name)
+	if !ok {
+		return networkRef{}, "", false
+	}
+	_, rest, _ := strings.Cut(nw.SelfLink, "/projects/")
+	project, _, _ := strings.Cut(rest, "/global/networks/")
+	return networkRef{project, nw.Name}, nw.SelfLink, true
 }
 
 // psaPools are the ranges a PRIVATE_SERVICE_ACCESS instance on n may take its block from, those of its
@@ -288,7 +306,9 @@ func (s *Server) release(inst *instance) {
 			return
 		}
 	}
-	s.compute.RemovePeering(n.project, n.name, peeringName(n))
+	if held, _, ok := s.computeNetwork(n); ok {
+		s.compute.RemovePeering(held.project, held.name, peeringName(held))
+	}
 }
 
 // peered is the network of a DIRECT_PEERING instance.

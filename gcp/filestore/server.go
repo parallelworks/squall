@@ -56,7 +56,10 @@
 //     READ_WRITE and NO_ROOT_SQUASH, the protocol as NFS_V3, the address
 //     modes as MODE_IPV4 and the connect mode as DIRECT_PEERING.
 //   - A network is a name in the instance's project or
-//     projects/{project}/global/networks/{network}. Each instance takes a
+//     projects/{project}/global/networks/{network}, where {project} is a
+//     project ID, which a domain may scope, or a project number; another
+//     spelling is rejected with 400 INVALID_ARGUMENT before anything is
+//     looked up. Each instance takes a
 //     block of addresses on it, a /29 on a basic tier, a /24 on
 //     HIGH_SCALE_SSD and a /26 on others, and its address is the block's
 //     third, set once the instance is READY. With DIRECT_PEERING a
@@ -67,15 +70,18 @@
 //     one network do not overlap. PRIVATE_SERVICE_CONNECT is not modeled.
 //   - [WithCompute] checks the network against a [compute.Server]: it must
 //     exist, a DIRECT_PEERING block must not overlap its subnetworks or its
-//     ranges for private services access, and the network gets a
-//     filestore-peer-NUMBER peering, which compute then keeps it from being
-//     deleted over, until its last such instance goes. [WithServiceNetworking]
+//     ranges for private services access, and the network compute holds,
+//     however the request spells it, gets a filestore-peer-NUMBER peering,
+//     which compute then keeps it from being deleted over, until its last
+//     such instance goes. [WithServiceNetworking]
 //     requires a private services access connection on the network of a
 //     PRIVATE_SERVICE_ACCESS instance in a [servicenetworking.Server], with
 //     the range the instance names among its ranges; with WithCompute too,
 //     blocks come from those ranges' addresses. A create those checks rule
-//     out ends its operation in FAILED_PRECONDITION, which the stand-in
-//     infers. Without these options nothing is looked up.
+//     out ends its operation in FAILED_PRECONDITION and leaves no instance.
+//     Filestore does not document what it answers for a network that does
+//     not exist or a range it cannot use, so that answer is inferred.
+//     Without these options nothing is looked up.
 //   - [WithServiceUsage] refuses every call in a project where
 //     file.googleapis.com is not enabled in a [serviceusage.Server] with
 //     403 PERMISSION_DENIED and reason SERVICE_DISABLED, as the API does.

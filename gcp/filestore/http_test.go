@@ -133,6 +133,15 @@ func TestCreateChecksWhatTheAPIDocuments(t *testing.T) {
 		{"an empty network", "", "", network(`{"network":""}`), http.StatusBadRequest},
 		{"a network with a capital", "", "", network(`{"network":"Default"}`), http.StatusBadRequest},
 		{"a shared VPC network", "", "", network(`{"network":"projects/host/global/networks/shared"}`), http.StatusOK},
+		{"a network in a domain-scoped project", "", "", network(`{"network":"projects/example.com:host/global/networks/shared"}`), http.StatusOK},
+		{"a network in a project by number", "", "", network(`{"network":"projects/123456789/global/networks/shared"}`), http.StatusOK},
+		{"a network name with a quote", "", "", network(`{"network":"def'ault"}`), http.StatusBadRequest},
+		{"a network in a project with a quote", "", "", network(`{"network":"projects/p'x/global/networks/default"}`), http.StatusBadRequest},
+		{"a network in a project with a capital", "", "", network(`{"network":"projects/Host/global/networks/shared"}`), http.StatusBadRequest},
+		{"a network in a project ending with a hyphen", "", "", network(`{"network":"projects/host-/global/networks/shared"}`), http.StatusBadRequest},
+		{"a network in no project", "", "", network(`{"network":"projects//global/networks/shared"}`), http.StatusBadRequest},
+		{"a network name with a quote in a project", "", "", network(`{"network":"projects/host/global/networks/sha'red"}`), http.StatusBadRequest},
+		{"a network in a nested project", "", "", network(`{"network":"projects/a/b/global/networks/shared"}`), http.StatusBadRequest},
 		{"a network URL", "", "", network(`{"network":"https://www.googleapis.com/compute/v1/projects/p/global/networks/default"}`), http.StatusBadRequest},
 		{"IPv4 by number", "", "", network(`{"network":"default","modes":[1]}`), http.StatusOK},
 		{"an unspecified address mode", "", "", network(`{"network":"default","modes":["ADDRESS_MODE_UNSPECIFIED"]}`), http.StatusBadRequest},
@@ -636,6 +645,47 @@ func TestWithComputeChecksAndPeersTheNetwork(t *testing.T) {
 	do(t, s, http.MethodDelete, instances+"/c", "")
 	if p := peerings(); len(p) != 0 {
 		t.Errorf("peerings after the last instance = %+v, want none", p)
+	}
+}
+
+func TestANetworkComputeDoesNotHoldEndsTheCreate(t *testing.T) {
+	c := computeWith(t)
+	s := filestore.New(filestore.WithCompute(c))
+	for _, network := range []string{"missing", "projects/p/global/networks/missing", "projects/other/global/networks/vpc"} {
+		code, op := create(t, s, "lost", body("BASIC_HDD", 1024, `{"network":"`+network+`"}`, ""))
+		e := errorOf(op)
+		msg, _ := e["message"].(string)
+		if code != http.StatusOK || op["done"] != true || e["code"] != 9.0 || !strings.HasPrefix(msg, "Network projects/") || strings.Contains(msg, "The resource") {
+			t.Errorf("create on %s = %d %v, want an operation that ends in Filestore's FAILED_PRECONDITION", network, code, op)
+		}
+		if _, ok := s.LookupInstance("p", zone, "lost"); ok {
+			t.Errorf("a create on %s left an instance", network)
+		}
+	}
+	if n, _ := c.LookupNetwork("p", "vpc"); len(n.Peerings) != 0 {
+		t.Errorf("peerings = %+v, want none", n.Peerings)
+	}
+	code, out := create(t, s, "bad", body("BASIC_HDD", 1024, `{"network":"projects/p'x/global/networks/vpc"}`, ""))
+	if e := errorOf(out); code != http.StatusBadRequest || e["status"] != "INVALID_ARGUMENT" || !strings.Contains(e["message"].(string), "Invalid network") {
+		t.Errorf("create on a malformed network = %d %v, want 400 INVALID_ARGUMENT", code, out)
+	}
+}
+
+func TestSpellingsOfANetworkShareItsPeering(t *testing.T) {
+	c := computeWith(t)
+	s := filestore.New(filestore.WithCompute(c))
+	create(t, s, "a", body("BASIC_HDD", 1024, `{"network":"vpc"}`, ""))
+	create(t, s, "b", body("BASIC_HDD", 1024, `{"network":"projects/p/global/networks/vpc"}`, ""))
+	if n, _ := c.LookupNetwork("p", "vpc"); len(n.Peerings) != 1 {
+		t.Fatalf("peerings = %+v, want one for both instances", n.Peerings)
+	}
+	do(t, s, http.MethodDelete, instances+"/a", "")
+	if n, _ := c.LookupNetwork("p", "vpc"); len(n.Peerings) != 1 {
+		t.Errorf("peerings after one delete = %+v, want the other instance's", n.Peerings)
+	}
+	do(t, s, http.MethodDelete, instances+"/b", "")
+	if n, _ := c.LookupNetwork("p", "vpc"); len(n.Peerings) != 0 {
+		t.Errorf("peerings after both deletes = %+v, want none", n.Peerings)
 	}
 }
 
