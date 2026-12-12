@@ -433,7 +433,7 @@ func (s *Server) remove(res *resource) {
 		s.failCopiesOf(res)
 	case res.scale != nil:
 		for _, inst := range res.scale.instances {
-			s.releaseInstance(inst)
+			s.releaseInstance(res, inst)
 		}
 	case res.account != nil:
 		s.removeAccountChildren(res)

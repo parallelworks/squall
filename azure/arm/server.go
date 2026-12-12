@@ -1465,6 +1465,7 @@ func (s *Server) registerRoutes() {
 	s.add("DELETE", zone+"/A/{name}", recordKind.action("delete"), false, s.deleteRecord)
 
 	vm := compute + "/virtualMachines/{name}"
+	s.add("GET", sub+"/providers/Microsoft.Compute/virtualMachines", vmKind.action("read"), false, s.listAllVMs)
 	s.add("GET", compute+"/virtualMachines", vmKind.action("read"), false, s.listVMs)
 	s.add("PUT", vm, vmKind.action("write"), true, s.putVM)
 	s.add("PATCH", vm, vmKind.action("write"), true, s.patchVM)
@@ -1485,6 +1486,7 @@ func (s *Server) registerRoutes() {
 	s.add("POST", vmss+"/delete", vmssKind.action("delete/action"), true, s.deleteInstances)
 	s.add("GET", vmss+"/virtualMachines", vmssKind.action("virtualMachines/read"), false, s.listInstances)
 	s.add("GET", vmss+"/virtualMachines/{index}", vmssKind.action("virtualMachines/read"), false, s.getInstance)
+	s.add("PUT", vmss+"/virtualMachines/{index}", vmssKind.action("virtualMachines/write"), true, s.putInstance)
 	ipConfig := vmss + "/virtualMachines/{index}/networkInterfaces/{nic}/ipConfigurations/{ip}"
 	s.add("GET", ipConfig, vmssKind.action("virtualMachines/networkInterfaces/ipConfigurations/read"), false, s.getInstanceIPConfig)
 	s.add("GET", ipConfig+"/publicIPAddresses/{pip}", vmssKind.action("virtualMachines/networkInterfaces/ipConfigurations/publicIPAddresses/read"), false, s.getInstancePublicIP)
