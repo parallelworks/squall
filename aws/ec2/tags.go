@@ -206,7 +206,9 @@ func (rs *regionState) taggedResources() []taggedResource {
 		add("image", id, v.Tags)
 	}
 	for _, v := range rs.placementGroups {
-		add("placement-group", v.GroupID, v.Tags)
+		if v.State != stateDeleted {
+			add("placement-group", v.GroupID, v.Tags)
+		}
 	}
 	for id, v := range rs.interfaces {
 		add("network-interface", id, v.Tags)

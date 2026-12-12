@@ -417,6 +417,13 @@ func (s *Server) settle(rs *regionState, inst *Instance) {
 	}
 	inst.State, inst.wait = next, 0
 	inst.metadataApplied = true
+	if next == stateRunning {
+		for _, ni := range rs.attached(inst) {
+			if ni.Status == attachmentAttaching {
+				ni.settle()
+			}
+		}
+	}
 	if next != stateTerminated {
 		return
 	}
@@ -425,7 +432,7 @@ func (s *Server) settle(rs *regionState, inst *Instance) {
 		if ni.DeleteOnTermination {
 			s.removeInterface(rs, ni)
 		} else {
-			ni.Status, ni.InstanceID, ni.AttachmentID = statusAvailable, "", ""
+			ni.release()
 		}
 	}
 	inst.NetworkInterfaceID, inst.NetworkInterfaceIDs, inst.SubnetID, inst.PrivateIPAddress = "", nil, "", ""
@@ -831,8 +838,9 @@ func (s *Server) runInstances(c *call) (response, *apiError) {
 				return nil, err
 			}
 			attached = created
+			s.attaching(attached)
 		} else {
-			attached.Status, attached.InstanceID, attached.AttachmentID = statusInUse, id, s.newID("eni-attach")
+			s.attach(attached, id)
 		}
 		attached.DeleteOnTermination = l.deleteInterface
 		interfaceIDs := []string{attached.NetworkInterfaceID}
@@ -845,6 +853,7 @@ func (s *Server) runInstances(c *call) (response, *apiError) {
 			if err != nil {
 				return nil, err
 			}
+			s.attaching(created)
 			created.DeleteOnTermination = li.deleteOnTermination
 			interfaceIDs = append(interfaceIDs, created.NetworkInterfaceID)
 		}
@@ -896,6 +905,9 @@ func (s *Server) checkLaunch(rs *regionState, region string, l *launch) (*Image,
 		pg, err := rs.placementGroup(l.group, l.groupID)
 		if err != nil {
 			return nil, nil, nil, err
+		}
+		if pg.State == stateDeleting {
+			return nil, nil, nil, placementGroupUnknown(cmp.Or(l.group, l.groupID))
 		}
 		l.group, l.groupID = pg.GroupName, pg.GroupID
 	}
@@ -1332,8 +1344,9 @@ func (s *Server) LookupInstance(region, id string) (Instance, bool) {
 // Settle completes every transition in progress, as enough describes would:
 // pending instances run, stopping ones stop, shutting-down ones terminate,
 // volumes finish creating, deleting, attaching and detaching, snapshots
-// complete or fail, and NAT gateways and transit gateway attachments finish
-// creating or deleting.
+// complete or fail, network interfaces finish attaching and detaching,
+// placement groups finish creating or deleting, and NAT gateways and transit
+// gateway attachments finish creating or deleting.
 func (s *Server) Settle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1346,6 +1359,12 @@ func (s *Server) Settle() {
 		}
 		for _, snap := range rs.snapshots {
 			snap.settle()
+		}
+		for _, ni := range rs.interfaces {
+			ni.settle()
+		}
+		for _, pg := range rs.placementGroups {
+			s.settlePlacementGroup(rs, pg)
 		}
 		for _, nat := range rs.natGateways {
 			s.settleNAT(rs, nat)
