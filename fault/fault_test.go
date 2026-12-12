@@ -198,6 +198,9 @@ func TestWithRPCCode(t *testing.T) {
 		{"no status takes the code's", fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeAborted), http.StatusConflict, fault.CodeAborted},
 		{"no status takes UNKNOWN's", fault.Fault{Mode: fault.ModeFailOperation}.WithRPCCode(fault.CodeUnknown), http.StatusInternalServerError, fault.CodeUnknown},
 		{"OK leaves the code to the status", fault.Unavailable().WithRPCCode(fault.CodeOK), http.StatusServiceUnavailable, fault.CodeOK},
+		{"OK sets no status", fault.Fault{Mode: fault.ModeReject}.WithRPCCode(fault.CodeOK), 0, fault.CodeOK},
+		{"OK on an operation sets no status", fault.Fault{Mode: fault.ModeFailOperation}.WithRPCCode(fault.CodeOK), 0, fault.CodeOK},
+		{"an undefined code takes UNKNOWN's status", fault.Fault{Mode: fault.ModeReject}.WithRPCCode(17), http.StatusInternalServerError, 17},
 	} {
 		if tc.f.Status != tc.wantStatus || tc.f.RPCCode != tc.wantCode {
 			t.Errorf("%s: status %d code %v, want %d %v", tc.name, tc.f.Status, tc.f.RPCCode, tc.wantStatus, tc.wantCode)

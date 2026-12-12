@@ -42,4 +42,12 @@ func TestOfPrefersTheChosenCode(t *testing.T) {
 	if got := rpccode.Of(http.StatusInternalServerError, fault.CodeUnknown); got != fault.CodeUnknown {
 		t.Errorf("Of(500, UNKNOWN) = %v, want UNKNOWN", got)
 	}
+	for _, undefined := range []fault.RPCCode{17, -1, 99} {
+		if got := rpccode.Of(http.StatusConflict, undefined); got != fault.CodeUnknown {
+			t.Errorf("Of(409, %d) = %v, want UNKNOWN", int(undefined), got)
+		}
+	}
+	if got := rpccode.Of(http.StatusUnauthorized, fault.CodeUnauthenticated); got != fault.CodeUnauthenticated {
+		t.Errorf("Of(401, UNAUTHENTICATED) = %v, want UNAUTHENTICATED, the last code", got)
+	}
 }

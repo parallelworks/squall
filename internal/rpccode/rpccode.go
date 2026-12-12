@@ -36,10 +36,15 @@ func FromHTTP(status int) fault.RPCCode {
 	return fault.CodeUnknown
 }
 
-// Of is chosen, or the code status maps to when chosen is [fault.CodeOK].
+// Of is chosen, or the code status maps to when chosen is [fault.CodeOK]. A
+// code google.rpc.Code does not define is UNKNOWN, since a client cannot
+// parse an error whose status names no code.
 func Of(status int, chosen fault.RPCCode) fault.RPCCode {
-	if chosen != fault.CodeOK {
-		return chosen
+	switch {
+	case chosen == fault.CodeOK:
+		return FromHTTP(status)
+	case chosen < fault.CodeOK || chosen > fault.CodeUnauthenticated:
+		return fault.CodeUnknown
 	}
-	return FromHTTP(status)
+	return chosen
 }

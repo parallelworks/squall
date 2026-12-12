@@ -6,7 +6,9 @@ import (
 )
 
 // RPCCode is a google.rpc.Code, the canonical error code of Google APIs,
-// which a long-running operation ends with and an error's status names.
+// which a long-running operation ends with and an error's status names. A
+// stand-in reports a code google.rpc.Code does not define, such as 17, as
+// UNKNOWN, so a client still reads the error.
 type RPCCode int
 
 // The codes of google.rpc.Code. CodeOK, the zero value, leaves a fault's code

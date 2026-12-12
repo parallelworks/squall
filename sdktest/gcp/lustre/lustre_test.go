@@ -299,6 +299,25 @@ func TestFailedCreateEndsWithTheChosenCode(t *testing.T) {
 	}
 }
 
+func TestAnUndefinedCodeKeepsTheErrorReadable(t *testing.T) {
+	faults := fault.New().Add(
+		fault.Rule{Method: "lustre.projects.locations.instances.create", Nth: 1, Fault: fault.Reject(http.StatusInternalServerError, "backendError").WithRPCCode(17)},
+		fault.Rule{Method: "lustre.projects.locations.instances.create", Nth: 2, Fault: fault.FailOperation(http.StatusInternalServerError).WithRPCCode(17)},
+	)
+	_, c := setup(t, lustre.WithFaults(faults))
+	_, err := c.CreateInstance(t.Context(), createRequest("undefined", "a"))
+	if e, ok := errors.AsType[*apierror.APIError](err); !ok || e.Reason() != "BACKEND_ERROR" || sdkerr.GoogleCode(err) != http.StatusInternalServerError {
+		t.Errorf("rejected create = %v, want 500 with its ErrorInfo reason", err)
+	}
+	op, err := c.CreateInstance(t.Context(), createRequest("undefined", "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := op.Wait(t.Context()); code(err) != codes.Unknown {
+		t.Errorf("wait = %v, want Unknown", err)
+	}
+}
+
 func TestANewInstanceCanBeUnseenWhileItsCreateRuns(t *testing.T) {
 	s, c := setup(t, lustre.WithVisibleAfter(-1))
 	op, err := c.CreateInstance(t.Context(), createRequest("unseen", "a"))
