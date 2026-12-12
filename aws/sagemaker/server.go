@@ -37,7 +37,9 @@
 //   - The settings objects (DefaultUserSettings, DomainSettings,
 //     DefaultSpaceSettings and a profile's UserSettings) are recorded as
 //     sent and described as sent, not merged with the domain's defaults.
-//     Only their execution role and security groups are read and checked.
+//     Only the execution role and security groups of DefaultUserSettings,
+//     DefaultSpaceSettings and UserSettings, and DomainSettings'
+//     SecurityGroupIds, are read and checked.
 //   - CreateDomain needs a VpcId, SubnetIds and an ExecutionRole in
 //     DefaultUserSettings, and fails with ValidationException without them,
 //     as SageMaker does outside Unified Studio. Domain names are not unique,
@@ -52,16 +54,18 @@
 //     past it CreateDomain fails with ResourceLimitExceeded in SageMaker's
 //     quota wording. [WithRoleCheck] makes CreateDomain and
 //     CreateUserProfile fail with the ValidationException that names
-//     sts:AssumeRole for a role SageMaker cannot assume; without it every
-//     role passes. SSO domains are accepted, but no IAM Identity Center
-//     application is made for them.
-//   - Domains and user profiles go from Pending to InService, and from
-//     Deleting to gone, when describes and lists see them: by default the
-//     first look after a change shows the state it settles in.
-//     [WithSettleAfter] holds them in transition for more looks, or until
-//     [Server.Settle]. Spaces, apps, endpoints, feature groups and
-//     monitoring schedules move the same way between the states the API
-//     lists for them. A resource that is gone answers ResourceNotFound.
+//     sts:AssumeRole for an execution role, in any of their settings, that
+//     SageMaker cannot assume; without it every role passes. SSO domains are
+//     accepted, but no IAM Identity Center application is made for them.
+//   - Domains, user profiles, spaces, apps, endpoints, feature groups and
+//     monitoring schedules move between the states the API lists for them,
+//     such as Pending to InService and Deleting to gone, when describes and
+//     lists see them: by default the first look after a change shows the
+//     state it settles in. [WithSettleAfter] holds them in transition for
+//     more looks, or until [Server.Settle]. A list's StatusEquals and
+//     LastModifiedTime filters apply to the state the look leaves, so a
+//     list filtered on the settled state finds what just settled. A
+//     resource that is gone answers ResourceNotFound.
 //   - DeleteDomain fails with ResourceInUse while the domain has user
 //     profiles or spaces, in any state, or apps that are not Deleted or
 //     Failed; DeleteUserProfile while the profile has such apps or owns a
@@ -117,8 +121,8 @@
 // "sagemaker.CreateDomain". A call's resource is the region and the resource
 // part of the ARN of what it acts on, such as
 // "us-east-1/domain/d-000000000001",
-// "us-east-1/user-profile/d-000000000001/default-user" or
-// "us-east-1/app/d-000000000001/default-user/jupyterserver/default"; a
+// "us-east-1/user-profile/d-000000000001/user-a" or
+// "us-east-1/app/d-000000000001/user-a/jupyterlab/default"; a
 // CreateDomain names the domain it creates, ListTags the resource its ARN
 // names, and a list call the collection, such as "us-east-1/domains".
 // [fault.ModeFailOperation] makes the work a create or delete starts fail
@@ -210,11 +214,13 @@ func WithAccount(id string) Option {
 }
 
 // WithSettleAfter sets how many looks see a domain, user profile, space,
-// app, endpoint or feature group in a transitional state, such as Pending or
-// Deleting, before one shows the state it settles in. A look is a describe
-// that names the resource or a list call whose filters match it. The
-// default, 0, settles it on the first look, so a polling loop returns at
-// once. A negative n settles it only on [Server.Settle].
+// app, endpoint, feature group or monitoring schedule in a transitional
+// state, such as Pending or Deleting, before one shows the state it settles
+// in. A look is a describe that names the resource, or a list call whose
+// filters match it other than StatusEquals and the LastModifiedTime
+// filters, which apply to the state the look leaves. The default, 0,
+// settles it on the first look, so a polling loop returns at once. A
+// negative n settles it only on [Server.Settle].
 func WithSettleAfter(n int) Option {
 	return func(s *Server) { s.settleAfter = n }
 }
@@ -227,10 +233,11 @@ func WithDomainLimit(n int) Option {
 }
 
 // WithRoleCheck makes CreateDomain and CreateUserProfile ask assumable
-// whether SageMaker can assume an execution role, and fail with the
-// ValidationException SageMaker answers, which names sts:AssumeRole, when it
-// cannot. It stands in for a role that does not exist yet, or whose trust
-// policy IAM has not yet propagated. Without it every role passes.
+// whether SageMaker can assume each execution role their settings name, and
+// fail with the ValidationException SageMaker answers, which names
+// sts:AssumeRole, when it cannot. It stands in for a role that does not
+// exist yet, or whose trust policy IAM has not yet propagated. Without it
+// every role passes.
 func WithRoleCheck(assumable func(roleARN string) bool) Option {
 	return func(s *Server) { s.assumable = assumable }
 }
@@ -463,7 +470,8 @@ func arnResource(arn string) string {
 	return parts[5]
 }
 
-// region returns the state of region, creating it. The caller holds s.mu.
+// region returns the state of region, creating it. Only calls that create
+// resources use it. The caller holds s.mu.
 func (s *Server) region(region string) *regionState {
 	rs, ok := s.regions[region]
 	if !ok {
@@ -475,6 +483,17 @@ func (s *Server) region(region string) *regionState {
 		s.regions[region] = rs
 	}
 	return rs
+}
+
+// lookupRegion returns the state of region without creating it: an empty,
+// read-only state when the server holds nothing there. Writes to it are only
+// safe once a resource found in it shows the region exists. The caller holds
+// s.mu.
+func (s *Server) lookupRegion(region string) *regionState {
+	if rs, ok := s.regions[region]; ok {
+		return rs
+	}
+	return &regionState{}
 }
 
 // due counts one look at a resource in transition and reports whether it

@@ -50,7 +50,7 @@ func (s *Server) createPresignedDomainURL(c *call, in *presignInput) (any, *apiE
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	d, err := s.domainOf(rs, c.region, *in.DomainId)
 	if err != nil {
 		return nil, err

@@ -79,7 +79,8 @@ type deleteFeatureGroupInput struct {
 }
 
 // PutFeatureGroup stores f in region as if it had been created, replacing
-// a feature group of the same name, and returns it as stored.
+// a feature group of the same name, or of a name that differs only in case,
+// since the two would share an ARN. It returns f as stored.
 func (s *Server) PutFeatureGroup(region string, f FeatureGroup) (FeatureGroup, error) {
 	if !featureGroupFormat.re.MatchString(f.FeatureGroupName) {
 		return FeatureGroup{}, fmt.Errorf("sagemaker: feature group name %q is not valid", f.FeatureGroupName)
@@ -97,7 +98,7 @@ func (s *Server) PutFeatureGroup(region string, f FeatureGroup) (FeatureGroup, e
 	f.CreationTime = cmp.Or(f.CreationTime, now())
 	f.Tags = maps.Clone(f.Tags)
 	f.seq, f.wait, f.failure = s.next(), s.hold(), ""
-	s.region(region).features[f.FeatureGroupName] = &f
+	s.region(region).features[strings.ToLower(f.FeatureGroupName)] = &f
 	return f.clone(), nil
 }
 
@@ -114,7 +115,7 @@ func (rs *regionState) settleFeatureGroup(f *FeatureGroup) {
 		f.Status = "Created"
 	case statusDeleting:
 		if f.failure == "" {
-			delete(rs.features, f.FeatureGroupName)
+			delete(rs.features, strings.ToLower(f.FeatureGroupName))
 			return
 		}
 		f.Status, f.FailureReason = "DeleteFailed", f.failure
@@ -140,7 +141,7 @@ func (s *Server) listFeatureGroups(c *call, in *listFeatureGroupsInput) (any, *a
 	created := timeRange{in.CreationTimeAfter, in.CreationTimeBefore}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	match := func(f *FeatureGroup) bool {
 		return contains(f.FeatureGroupName, in.NameContains) && created.holds(f.CreationTime)
 	}
@@ -189,8 +190,8 @@ func (s *Server) deleteFeatureGroup(c *call, in *deleteFeatureGroupInput) (any, 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, ok := s.region(c.region).features[*in.FeatureGroupName]
-	if !ok {
+	f, ok := s.lookupRegion(c.region).features[strings.ToLower(*in.FeatureGroupName)]
+	if !ok || f.FeatureGroupName != *in.FeatureGroupName {
 		return nil, notFound("Resource Not Found: Amazon SageMaker can't find a FeatureGroup with name %s", *in.FeatureGroupName)
 	}
 	if f.Status != statusDeleting {

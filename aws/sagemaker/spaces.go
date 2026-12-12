@@ -27,7 +27,7 @@ type Space struct {
 	SpaceARN         string
 	SpaceDisplayName string
 	// Status is InService unless set. Pending and Updating settle in
-	// InService as describes see them; Deleting is DeleteSpace's.
+	// InService as lists see them; Deleting is DeleteSpace's.
 	Status        string
 	FailureReason string
 	// OwnerUserProfileName is the profile that owns a private space.
@@ -108,7 +108,7 @@ func (s *Server) PutSpace(region string, sp Space) (Space, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(region)
+	rs := s.lookupRegion(region)
 	if err := s.liveDomain(rs, region, sp.DomainID); err != nil {
 		return Space{}, err
 	}
@@ -176,7 +176,7 @@ func (s *Server) listSpaces(c *call, in *listSpacesInput) (any, *apiError) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	match := func(sp *Space) bool {
 		return (in.DomainIdEquals == nil || sp.DomainID == *in.DomainIdEquals) && contains(sp.SpaceName, in.SpaceNameContains)
 	}
@@ -224,7 +224,7 @@ func (s *Server) deleteSpace(c *call, in *deleteSpaceInput) (any, *apiError) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	if _, err := s.domainOf(rs, c.region, *in.DomainId); err != nil {
 		return nil, err
 	}

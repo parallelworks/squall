@@ -50,6 +50,8 @@ type Domain struct {
 	SecurityGroups []string
 	// DomainSecurityGroupIDs are DomainSettings' SecurityGroupIds.
 	DomainSecurityGroupIDs []string
+	// SpaceExecutionRole is DefaultSpaceSettings' execution role, if set.
+	SpaceExecutionRole string
 	// DefaultUserSettings, DomainSettings and DefaultSpaceSettings are the
 	// JSON objects the create sent, which describes return as sent.
 	DefaultUserSettings  json.RawMessage
@@ -277,9 +279,12 @@ func (s *Server) createDomain(c *call, in *createDomainInput) (any, *apiError) {
 		return nil, err
 	}
 	v.list(domain.SecurityGroupIds, "domainSettings.securityGroupIds", networkIDFormat, 0, 3)
-	if err := settingsOf(in.DefaultSpaceSettings, "DefaultSpaceSettings", &userSettingsJSON{}); err != nil {
+	var space userSettingsJSON
+	if err := settingsOf(in.DefaultSpaceSettings, "DefaultSpaceSettings", &space); err != nil {
 		return nil, err
 	}
+	v.str(space.ExecutionRole, "defaultSpaceSettings.executionRole", roleFormat, false)
+	v.list(space.SecurityGroups, "defaultSpaceSettings.securityGroups", networkIDFormat, 0, 5)
 	tags := tagsOf(&v, in.Tags)
 	if err := v.err(); err != nil {
 		return nil, err
@@ -293,8 +298,10 @@ func (s *Server) createDomain(c *call, in *createDomainInput) (any, *apiError) {
 	if user.ExecutionRole == nil {
 		return nil, validationError("DefaultUserSettings must have an ExecutionRole.")
 	}
-	if err := s.checkRole(*user.ExecutionRole); err != nil {
-		return nil, err
+	for _, role := range []*string{user.ExecutionRole, space.ExecutionRole} {
+		if err := s.checkRole(deref(role)); err != nil {
+			return nil, err
+		}
 	}
 
 	s.mu.Lock()
@@ -309,8 +316,8 @@ func (s *Server) createDomain(c *call, in *createDomainInput) (any, *apiError) {
 		Status: statusPending, AuthMode: *in.AuthMode, AppNetworkAccessType: "PublicInternetOnly",
 		AppSecurityGroupManagement: deref(in.AppSecurityGroupManagement), VPCID: *in.VpcId, SubnetIDs: slices.Clone(in.SubnetIds),
 		ExecutionRole: *user.ExecutionRole, SecurityGroups: slices.Clone(user.SecurityGroups),
-		DomainSecurityGroupIDs: slices.Clone(domain.SecurityGroupIds),
-		DefaultUserSettings:    compact(in.DefaultUserSettings), DomainSettings: compact(in.DomainSettings),
+		DomainSecurityGroupIDs: slices.Clone(domain.SecurityGroupIds), SpaceExecutionRole: deref(space.ExecutionRole),
+		DefaultUserSettings: compact(in.DefaultUserSettings), DomainSettings: compact(in.DomainSettings),
 		DefaultSpaceSettings:      compact(in.DefaultSpaceSettings),
 		HomeEFSFileSystemCreation: deref(in.HomeEfsFileSystemCreation), HomeEFSFileSystemKMSKeyID: deref(in.HomeEfsFileSystemKmsKeyId),
 		KMSKeyID: deref(in.KmsKeyId), TagPropagation: "DISABLED",
@@ -346,7 +353,7 @@ func compact(raw json.RawMessage) json.RawMessage {
 // lookDomain returns the domain with id in region after counting a look at
 // it, or a ResourceNotFound error. The caller holds s.mu.
 func (s *Server) lookDomain(region, id string) (*Domain, *apiError) {
-	rs := s.region(region)
+	rs := s.lookupRegion(region)
 	d, ok := rs.domains[id]
 	if ok {
 		s.advanceDomain(rs, d)
@@ -427,7 +434,7 @@ func (s *Server) listDomains(c *call, in *listDomainsInput) (any, *apiError) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	for _, d := range slices.Collect(maps.Values(rs.domains)) {
 		s.advanceDomain(rs, d)
 	}
@@ -457,7 +464,7 @@ func (s *Server) deleteDomain(c *call, in *deleteDomainInput) (any, *apiError) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	d, ok := rs.domains[*in.DomainId]
 	if !ok {
 		return nil, notFound("Domain %s does not exist.", s.arn(c.region, "domain/"+*in.DomainId))
@@ -495,7 +502,7 @@ func (s *Server) Domains() []Domain {
 func (s *Server) LookupDomain(region, id string) (Domain, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	d, ok := s.region(region).domains[id]
+	d, ok := s.lookupRegion(region).domains[id]
 	if !ok {
 		return Domain{}, false
 	}

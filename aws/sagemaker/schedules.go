@@ -81,7 +81,8 @@ type deleteScheduleInput struct {
 }
 
 // PutMonitoringSchedule stores m in region as if it had been created,
-// replacing a schedule of the same name, and returns it as stored.
+// replacing a schedule of the same name, or of a name that differs only in
+// case, since the two would share an ARN. It returns m as stored.
 func (s *Server) PutMonitoringSchedule(region string, m MonitoringSchedule) (MonitoringSchedule, error) {
 	if !nameFormat.re.MatchString(m.MonitoringScheduleName) {
 		return MonitoringSchedule{}, fmt.Errorf("sagemaker: monitoring schedule name %q is not valid", m.MonitoringScheduleName)
@@ -101,7 +102,7 @@ func (s *Server) PutMonitoringSchedule(region string, m MonitoringSchedule) (Mon
 	m.LastModifiedTime = cmp.Or(m.LastModifiedTime, m.CreationTime)
 	m.Tags = maps.Clone(m.Tags)
 	m.seq, m.wait = s.next(), s.hold()
-	s.region(region).schedules[m.MonitoringScheduleName] = &m
+	s.region(region).schedules[strings.ToLower(m.MonitoringScheduleName)] = &m
 	return m.clone(), nil
 }
 
@@ -131,7 +132,7 @@ func (s *Server) listMonitoringSchedules(c *call, in *listSchedulesInput) (any, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var matched []*MonitoringSchedule
-	for _, m := range s.region(c.region).schedules {
+	for _, m := range s.lookupRegion(c.region).schedules {
 		if !contains(m.MonitoringScheduleName, in.NameContains) || !created.holds(m.CreationTime) ||
 			(in.EndpointName != nil && m.EndpointName != *in.EndpointName) ||
 			(in.MonitoringJobDefinitionName != nil && m.MonitoringJobDefinitionName != *in.MonitoringJobDefinitionName) ||
@@ -173,11 +174,12 @@ func (s *Server) deleteMonitoringSchedule(c *call, in *deleteScheduleInput) (any
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
-	if _, ok := rs.schedules[*in.MonitoringScheduleName]; !ok {
-		return nil, notFound("Monitoring schedule %s does not exist.", s.arn(c.region, "monitoring-schedule/"+strings.ToLower(*in.MonitoringScheduleName)))
+	rs := s.lookupRegion(c.region)
+	key := strings.ToLower(*in.MonitoringScheduleName)
+	if m, ok := rs.schedules[key]; !ok || m.MonitoringScheduleName != *in.MonitoringScheduleName {
+		return nil, notFound("Monitoring schedule %s does not exist.", s.arn(c.region, "monitoring-schedule/"+key))
 	}
-	delete(rs.schedules, *in.MonitoringScheduleName)
+	delete(rs.schedules, key)
 	return struct{}{}, nil
 }
 

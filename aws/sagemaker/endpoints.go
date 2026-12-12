@@ -70,7 +70,8 @@ type deleteEndpointInput struct {
 }
 
 // PutEndpoint stores e in region as if it had been created, replacing an
-// endpoint of the same name, and returns it as stored.
+// endpoint of the same name, or of a name that differs only in case, since
+// the two would share an ARN. It returns e as stored.
 func (s *Server) PutEndpoint(region string, e Endpoint) (Endpoint, error) {
 	if !nameFormat.re.MatchString(e.EndpointName) {
 		return Endpoint{}, fmt.Errorf("sagemaker: endpoint name %q is not valid", e.EndpointName)
@@ -86,7 +87,7 @@ func (s *Server) PutEndpoint(region string, e Endpoint) (Endpoint, error) {
 	e.LastModifiedTime = cmp.Or(e.LastModifiedTime, e.CreationTime)
 	e.Tags = maps.Clone(e.Tags)
 	e.seq, e.wait, e.failure = s.next(), s.hold(), ""
-	s.region(region).endpoints[e.EndpointName] = &e
+	s.region(region).endpoints[strings.ToLower(e.EndpointName)] = &e
 	return e.clone(), nil
 }
 
@@ -106,7 +107,7 @@ func (rs *regionState) settleEndpoint(e *Endpoint) {
 		e.Status = statusInService
 	case statusDeleting:
 		if e.failure == "" {
-			delete(rs.endpoints, e.EndpointName)
+			delete(rs.endpoints, strings.ToLower(e.EndpointName))
 			return
 		}
 		e.Status, e.FailureReason = statusFailed, e.failure
@@ -132,18 +133,16 @@ func (s *Server) listEndpoints(c *call, in *listEndpointsInput) (any, *apiError)
 	modified := timeRange{in.LastModifiedTimeAfter, in.LastModifiedTimeBefore}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
-	match := func(e *Endpoint) bool {
-		return contains(e.EndpointName, in.NameContains) && created.holds(e.CreationTime) && modified.holds(e.LastModifiedTime)
-	}
+	rs := s.lookupRegion(c.region)
 	for _, e := range slices.Collect(maps.Values(rs.endpoints)) {
-		if match(e) {
+		if contains(e.EndpointName, in.NameContains) && created.holds(e.CreationTime) {
 			s.advanceEndpoint(rs, e)
 		}
 	}
 	var matched []*Endpoint
 	for _, e := range rs.endpoints {
-		if match(e) && (in.StatusEquals == nil || e.Status == *in.StatusEquals) {
+		if contains(e.EndpointName, in.NameContains) && created.holds(e.CreationTime) && modified.holds(e.LastModifiedTime) &&
+			(in.StatusEquals == nil || e.Status == *in.StatusEquals) {
 			matched = append(matched, e)
 		}
 	}
@@ -174,8 +173,8 @@ func (s *Server) deleteEndpoint(c *call, in *deleteEndpointInput) (any, *apiErro
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.region(c.region).endpoints[*in.EndpointName]
-	if !ok {
+	e, ok := s.lookupRegion(c.region).endpoints[strings.ToLower(*in.EndpointName)]
+	if !ok || e.EndpointName != *in.EndpointName {
 		return nil, validationError(`Could not find endpoint "%s".`, s.arn(c.region, "endpoint/"+strings.ToLower(*in.EndpointName)))
 	}
 	if e.Status != statusDeleting {

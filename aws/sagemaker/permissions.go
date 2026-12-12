@@ -16,24 +16,26 @@ func WithPolicy(p *access.Policy) Option {
 
 // needs returns the IAM actions a call needs: sagemaker: and its operation,
 // sagemaker:AddTags for a create that tags what it makes, and iam:PassRole
-// for a create that names an execution role.
+// for a create whose settings name an execution role.
 func needs(name string, c *call) []string {
 	perms := []string{"sagemaker:" + name}
 	var tags int
-	var settings json.RawMessage
+	var settings []json.RawMessage
 	switch in := c.in.(type) {
 	case *createDomainInput:
-		tags, settings = len(in.Tags), in.DefaultUserSettings
+		tags, settings = len(in.Tags), []json.RawMessage{in.DefaultUserSettings, in.DefaultSpaceSettings}
 	case *createUserProfileInput:
-		tags, settings = len(in.Tags), in.UserSettings
+		tags, settings = len(in.Tags), []json.RawMessage{in.UserSettings}
 	}
 	if tags > 0 {
 		perms = append(perms, "sagemaker:AddTags")
 	}
-	var user userSettingsJSON
-	if present(settings) && json.Unmarshal(settings, &user) == nil && deref(user.ExecutionRole) != "" {
-		c.role = *user.ExecutionRole
-		perms = append(perms, "iam:PassRole")
+	for _, raw := range settings {
+		var user userSettingsJSON
+		if present(raw) && json.Unmarshal(raw, &user) == nil && deref(user.ExecutionRole) != "" {
+			c.role = *user.ExecutionRole
+			return append(perms, "iam:PassRole")
+		}
 	}
 	return perms
 }

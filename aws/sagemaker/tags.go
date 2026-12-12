@@ -1,7 +1,6 @@
 package sagemaker
 
 import (
-	"iter"
 	"maps"
 	"math"
 	"slices"
@@ -48,58 +47,65 @@ func (s *Server) listTags(_ *call, in *listTagsInput) (any, *apiError) {
 	return out, nil
 }
 
-// tagsOf returns the tags of the resource arn names. The caller holds s.mu.
+// tagsOf returns the tags of the resource arn names, found by the ARN's
+// resource type and the key its resource part gives. The caller holds s.mu.
 func (s *Server) tagsOf(arn string) (map[string]string, bool) {
 	parts := strings.SplitN(arn, ":", 6)
-	rs, ok := s.regions[parts[3]]
-	if !ok || parts[4] != s.account {
+	if parts[4] != s.account {
 		return nil, false
 	}
-	for resourceARN, tags := range rs.tagged() {
-		if resourceARN == arn {
-			return tags, true
+	rs := s.lookupRegion(parts[3])
+	kind, key, _ := strings.Cut(parts[5], "/")
+	var resourceARN string
+	var tags map[string]string
+	switch kind {
+	case "domain":
+		if d, ok := rs.domains[key]; ok {
+			resourceARN, tags = d.DomainARN, d.Tags
+		}
+	case "user-profile":
+		if p, ok := rs.profiles[key]; ok {
+			resourceARN, tags = p.UserProfileARN, p.Tags
+		}
+	case "space":
+		if sp, ok := rs.spaces[key]; ok {
+			resourceARN, tags = sp.SpaceARN, sp.Tags
+		}
+	case "app":
+		if a, ok := rs.appOf(key); ok {
+			resourceARN, tags = a.AppARN, a.Tags
+		}
+	case "endpoint":
+		if e, ok := rs.endpoints[key]; ok {
+			resourceARN, tags = e.EndpointARN, e.Tags
+		}
+	case "feature-group":
+		if f, ok := rs.features[key]; ok {
+			resourceARN, tags = f.FeatureGroupARN, f.Tags
+		}
+	case "monitoring-schedule":
+		if m, ok := rs.schedules[key]; ok {
+			resourceARN, tags = m.MonitoringScheduleARN, m.Tags
 		}
 	}
-	return nil, false
+	return tags, resourceARN != "" && resourceARN == arn
 }
 
-// tagged yields the ARN and tags of every resource in rs.
-func (rs *regionState) tagged() iter.Seq2[string, map[string]string] {
-	return func(yield func(string, map[string]string) bool) {
-		for _, d := range rs.domains {
-			if !yield(d.DomainARN, d.Tags) {
-				return
-			}
-		}
-		for _, p := range rs.profiles {
-			if !yield(p.UserProfileARN, p.Tags) {
-				return
-			}
-		}
-		for _, sp := range rs.spaces {
-			if !yield(sp.SpaceARN, sp.Tags) {
-				return
-			}
-		}
-		for _, a := range rs.apps {
-			if !yield(a.AppARN, a.Tags) {
-				return
-			}
-		}
-		for _, e := range rs.endpoints {
-			if !yield(e.EndpointARN, e.Tags) {
-				return
-			}
-		}
-		for _, f := range rs.features {
-			if !yield(f.FeatureGroupARN, f.Tags) {
-				return
-			}
-		}
-		for _, m := range rs.schedules {
-			if !yield(m.MonitoringScheduleARN, m.Tags) {
-				return
-			}
-		}
+// appOf returns the app an ARN's "{domain}/{owner}/{app type}/{name}" names.
+// The ARN does not say whether the owner is a user profile or a space, and
+// writes the app type in lower case.
+func (rs *regionState) appOf(path string) (*App, bool) {
+	parts := strings.Split(path, "/")
+	if len(parts) != 4 {
+		return nil, false
 	}
+	i := slices.IndexFunc(appTypes, func(t string) bool { return strings.EqualFold(t, parts[2]) })
+	if i < 0 {
+		return nil, false
+	}
+	if a, ok := rs.apps[appKey(parts[0], parts[1], "", appTypes[i], parts[3])]; ok {
+		return a, true
+	}
+	a, ok := rs.apps[appKey(parts[0], "", parts[1], appTypes[i], parts[3])]
+	return a, ok
 }

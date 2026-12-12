@@ -122,7 +122,7 @@ func (s *Server) PutApp(region string, a App) (App, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(region)
+	rs := s.lookupRegion(region)
 	if err := s.liveDomain(rs, region, a.DomainID); err != nil {
 		return App{}, err
 	}
@@ -182,7 +182,7 @@ func (s *Server) listApps(c *call, in *listAppsInput) (any, *apiError) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	var matched []*App
 	for _, a := range rs.apps {
 		if (in.DomainIdEquals == nil || a.DomainID == *in.DomainIdEquals) &&
@@ -222,7 +222,7 @@ func (s *Server) deleteApp(c *call, in *deleteAppInput) (any, *apiError) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	arn := s.arn(c.region, in.path())
 	a, ok := rs.apps[appKey(*in.DomainId, deref(in.UserProfileName), deref(in.SpaceName), *in.AppType, *in.AppName)]
 	switch {

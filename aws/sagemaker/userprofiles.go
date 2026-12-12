@@ -135,7 +135,7 @@ func (s *Server) createUserProfile(c *call, in *createUserProfileInput) (any, *a
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	d, ok := rs.domains[*in.DomainId]
 	if !ok {
 		return nil, notFound("Domain %s does not exist.", s.arn(c.region, "domain/"+*in.DomainId))
@@ -215,7 +215,7 @@ func (s *Server) describeUserProfile(c *call, in *profileInput) (any, *apiError)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	if _, err := s.domainOf(rs, c.region, *in.DomainId); err != nil {
 		return nil, err
 	}
@@ -264,7 +264,7 @@ func (s *Server) listUserProfiles(c *call, in *listUserProfilesInput) (any, *api
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	match := func(up *UserProfile) bool {
 		return (in.DomainIdEquals == nil || up.DomainID == *in.DomainIdEquals) && contains(up.UserProfileName, in.UserProfileNameContains)
 	}
@@ -301,7 +301,7 @@ func (s *Server) deleteUserProfile(c *call, in *profileInput) (any, *apiError) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := s.region(c.region)
+	rs := s.lookupRegion(c.region)
 	if _, err := s.domainOf(rs, c.region, *in.DomainId); err != nil {
 		return nil, err
 	}
@@ -345,7 +345,7 @@ func (s *Server) UserProfiles() []UserProfile {
 func (s *Server) LookupUserProfile(region, domainID, name string) (UserProfile, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, ok := s.region(region).profiles[profileKey(domainID, name)]
+	p, ok := s.lookupRegion(region).profiles[profileKey(domainID, name)]
 	if !ok {
 		return UserProfile{}, false
 	}
