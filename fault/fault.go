@@ -185,7 +185,9 @@ type Rule struct {
 	// Method matches a method ID exactly, or every method with a prefix when it
 	// ends in "*" ("compute.addresses.*"). Empty matches every method.
 	Method string
-	// Resource, when set, matches only calls on that resource.
+	// Resource, when set, matches only calls on that resource, and, when
+	// Method is a method itself rather than a prefix, the items of its calls
+	// that go by that name ([Injector.DecideItem]).
 	Resource string
 	// Nth, when set, fires on the nth call the rule matches only (1-based),
 	// counting calls an earlier rule decided.
@@ -310,6 +312,45 @@ func (in *Injector) Decide(c Call) (Fault, bool) {
 		in.injected = append(in.injected, Injected{Seq: in.calls, Call: c, Fault: f})
 	}
 	return f, ok
+}
+
+// DecideItem returns the fault for one item of a call to method that acts on
+// many, such as one key of a batch delete, and false when the item is handled
+// normally. The item goes by names, most specific first, such as a key's
+// version and then the key. Only a rule whose Method is method itself, not a
+// prefix or empty, and whose Resource is one of the names decides an item, so
+// the random rate and every other rule decide whole calls only. Each such
+// rule counts the item as a match toward its Nth, whichever rule fires, and
+// one naming an earlier name decides before one naming a later. An item is
+// not a call of its own: its Injected record carries the Seq of the call
+// decided last, which under concurrent calls may be another's.
+func (in *Injector) DecideItem(method string, names ...string) (Fault, bool) {
+	if in == nil || method == "" {
+		return Fault{}, false
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	var chosen *rule
+	rank := len(names)
+	for _, r := range in.rules {
+		if r.Method != method || r.Resource == "" {
+			continue
+		}
+		i := slices.Index(names, r.Resource)
+		if i < 0 {
+			continue
+		}
+		r.matched++
+		if i < rank && r.due() {
+			chosen, rank = r, i
+		}
+	}
+	if chosen == nil {
+		return Fault{}, false
+	}
+	chosen.fired++
+	in.injected = append(in.injected, Injected{Seq: in.calls, Call: Call{Method: method, Resource: chosen.Resource}, Fault: chosen.Fault})
+	return chosen.Fault, true
 }
 
 func (in *Injector) scripted(c Call) (Fault, bool) {

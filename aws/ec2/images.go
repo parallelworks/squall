@@ -29,8 +29,12 @@ type Image struct {
 	Description string
 	// Architecture is "x86_64" unless set.
 	Architecture string
-	// RootDeviceName is "/dev/xvda" unless set.
+	// RootDeviceName is "/dev/xvda" unless set or NoRootDeviceName is.
 	RootDeviceName string
+	// NoRootDeviceName leaves RootDeviceName unset, as some instance-store
+	// and malformed images have it, so DescribeImages leaves it out. Such an
+	// image has no volumes unless BlockDeviceMappings sets them.
+	NoRootDeviceName bool
 	// BlockDeviceMappings are the volumes an instance launches with. Unless
 	// set, the image has an 8 GiB gp3 root volume deleted on termination.
 	BlockDeviceMappings []BlockDeviceMapping
@@ -91,7 +95,7 @@ type imageXML struct {
 	Name                string                  `xml:"name"`
 	Description         string                  `xml:"description,omitempty"`
 	RootDeviceType      string                  `xml:"rootDeviceType"`
-	RootDeviceName      string                  `xml:"rootDeviceName"`
+	RootDeviceName      string                  `xml:"rootDeviceName,omitempty"`
 	BlockDeviceMappings []blockDeviceMappingXML `xml:"blockDeviceMapping>item"`
 	VirtualizationType  string                  `xml:"virtualizationType"`
 	Tags                []tagXML                `xml:"tagSet>item,omitempty"`
@@ -275,10 +279,14 @@ func (s *Server) storeImage(region string, img Image) (Image, *apiError) {
 	if err := validateTags(img.Tags); err != nil {
 		return Image{}, err
 	}
-	if img.RootDeviceName == "" {
+	switch {
+	case img.NoRootDeviceName && img.RootDeviceName != "":
+		return Image{}, invalidValue("An image with NoRootDeviceName cannot have the root device name '%s'.", img.RootDeviceName)
+	case img.NoRootDeviceName:
+	case img.RootDeviceName == "":
 		img.RootDeviceName = defaultRootDevice
 	}
-	if len(img.BlockDeviceMappings) == 0 {
+	if len(img.BlockDeviceMappings) == 0 && img.RootDeviceName != "" {
 		img.BlockDeviceMappings = []BlockDeviceMapping{{
 			DeviceName: img.RootDeviceName, SnapshotID: s.newID("snap"), VolumeSize: defaultVolumeSize, DeleteOnTermination: true,
 		}}
@@ -463,25 +471,56 @@ type InstanceType struct {
 	MemoryMiB     int
 	// ThreadsPerCore is how many threads each core runs by default, 1 or 2.
 	ThreadsPerCore int
+	// NetworkPerformance is the type's network performance, such as "Up to 5
+	// Gigabit".
+	NetworkPerformance string
+	// NetworkCards are the type's network cards, in order of index. Unless
+	// set, the type has one card that takes 2 network interfaces.
+	NetworkCards []NetworkCard
+	// EFASupported is whether the type takes Elastic Fabric Adapter
+	// interfaces, up to MaximumEFAInterfaces, which is one per network card
+	// unless set.
+	EFASupported         bool
+	MaximumEFAInterfaces int
+}
+
+// NetworkCard is a network card of an instance type.
+type NetworkCard struct {
+	MaximumNetworkInterfaces int
+	// NetworkPerformance is the type's unless set.
+	NetworkPerformance string
+}
+
+// maximumNetworkInterfaces is how many network interfaces the type takes on all its cards.
+func (t InstanceType) maximumNetworkInterfaces() int {
+	n := 0
+	for _, c := range t.NetworkCards {
+		n += c.MaximumNetworkInterfaces
+	}
+	return n
 }
 
 var builtinInstanceTypes = map[string]InstanceType{}
 
 func init() {
-	for _, t := range []InstanceType{
-		{defaultInstanceType, []string{"i386", archX86}, 1, 1740, 1},
-		{"t3.micro", []string{archX86}, 2, 1024, 2},
-		{"t3.small", []string{archX86}, 2, 2048, 2},
-		{"t3.medium", []string{archX86}, 2, 4096, 2},
-		{"t3.large", []string{archX86}, 2, 8192, 2},
-		{"m5.large", []string{archX86}, 2, 8192, 2},
-		{"m5.xlarge", []string{archX86}, 4, 16384, 2},
-		{"c5.large", []string{archX86}, 2, 4096, 2},
-		{"c5.xlarge", []string{archX86}, 4, 8192, 2},
-		{"t4g.micro", []string{"arm64"}, 2, 1024, 1},
-		{"c7g.large", []string{"arm64"}, 2, 4096, 1},
+	for _, t := range []struct {
+		InstanceType
+		interfaces int
+	}{
+		{InstanceType{defaultInstanceType, []string{"i386", archX86}, 1, 1740, 1, "Low", nil, false, 0}, 2},
+		{InstanceType{"t3.micro", []string{archX86}, 2, 1024, 2, "Up to 5 Gigabit", nil, false, 0}, 2},
+		{InstanceType{"t3.small", []string{archX86}, 2, 2048, 2, "Up to 5 Gigabit", nil, false, 0}, 3},
+		{InstanceType{"t3.medium", []string{archX86}, 2, 4096, 2, "Up to 5 Gigabit", nil, false, 0}, 3},
+		{InstanceType{"t3.large", []string{archX86}, 2, 8192, 2, "Up to 5 Gigabit", nil, false, 0}, 3},
+		{InstanceType{"m5.large", []string{archX86}, 2, 8192, 2, "Up to 10 Gigabit", nil, false, 0}, 3},
+		{InstanceType{"m5.xlarge", []string{archX86}, 4, 16384, 2, "Up to 10 Gigabit", nil, false, 0}, 4},
+		{InstanceType{"c5.large", []string{archX86}, 2, 4096, 2, "Up to 10 Gigabit", nil, false, 0}, 3},
+		{InstanceType{"c5.xlarge", []string{archX86}, 4, 8192, 2, "Up to 10 Gigabit", nil, false, 0}, 4},
+		{InstanceType{"t4g.micro", []string{"arm64"}, 2, 1024, 1, "Up to 5 Gigabit", nil, false, 0}, 2},
+		{InstanceType{"c7g.large", []string{"arm64"}, 2, 4096, 1, "Up to 12.5 Gigabit", nil, false, 0}, 3},
 	} {
-		builtinInstanceTypes[t.InstanceType] = t
+		t.NetworkCards = []NetworkCard{{t.interfaces, t.NetworkPerformance}}
+		builtinInstanceTypes[t.InstanceType.InstanceType] = t.InstanceType
 	}
 }
 
@@ -512,6 +551,27 @@ func (s *Server) PutInstanceType(t InstanceType) error {
 		return fmt.Errorf("ec2: instance type %s cannot run %d threads per core on %d vCPUs", t.InstanceType, t.ThreadsPerCore, t.VCPUs)
 	}
 	t.Architectures = slices.Clone(t.Architectures)
+	t.NetworkCards = slices.Clone(t.NetworkCards)
+	if len(t.NetworkCards) == 0 {
+		t.NetworkCards = []NetworkCard{{MaximumNetworkInterfaces: 2}}
+	}
+	for i := range t.NetworkCards {
+		c := &t.NetworkCards[i]
+		if c.MaximumNetworkInterfaces < 1 {
+			return fmt.Errorf("ec2: network card %d of instance type %s takes no network interfaces", i, t.InstanceType)
+		}
+		if c.NetworkPerformance == "" {
+			c.NetworkPerformance = t.NetworkPerformance
+		}
+	}
+	switch {
+	case !t.EFASupported && t.MaximumEFAInterfaces != 0:
+		return fmt.Errorf("ec2: instance type %s takes EFA interfaces but does not support EFA", t.InstanceType)
+	case t.EFASupported && t.MaximumEFAInterfaces == 0:
+		t.MaximumEFAInterfaces = len(t.NetworkCards)
+	case t.MaximumEFAInterfaces < 0:
+		return fmt.Errorf("ec2: instance type %s takes %d EFA interfaces", t.InstanceType, t.MaximumEFAInterfaces)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.instanceTypes[t.InstanceType] = t
@@ -548,8 +608,43 @@ type instanceTypeXML struct {
 	ProcessorInfo struct {
 		SupportedArchitectures []string `xml:"supportedArchitectures>item"`
 	} `xml:"processorInfo"`
-	SupportedRootDeviceTypes     []string `xml:"supportedRootDeviceTypes>item"`
-	SupportedVirtualizationTypes []string `xml:"supportedVirtualizationTypes>item"`
+	SupportedRootDeviceTypes     []string       `xml:"supportedRootDeviceTypes>item"`
+	SupportedVirtualizationTypes []string       `xml:"supportedVirtualizationTypes>item"`
+	NetworkInfo                  networkInfoXML `xml:"networkInfo"`
+}
+
+type networkCardXML struct {
+	NetworkCardIndex         int    `xml:"networkCardIndex"`
+	NetworkPerformance       string `xml:"networkPerformance,omitempty"`
+	MaximumNetworkInterfaces int    `xml:"maximumNetworkInterfaces"`
+}
+
+type efaInfoXML struct {
+	MaximumEFAInterfaces int `xml:"maximumEfaInterfaces"`
+}
+
+type networkInfoXML struct {
+	NetworkPerformance       string           `xml:"networkPerformance,omitempty"`
+	MaximumNetworkInterfaces int              `xml:"maximumNetworkInterfaces"`
+	MaximumNetworkCards      int              `xml:"maximumNetworkCards"`
+	DefaultNetworkCardIndex  int              `xml:"defaultNetworkCardIndex"`
+	NetworkCards             []networkCardXML `xml:"networkCards>item"`
+	EFASupported             bool             `xml:"efaSupported"`
+	EFAInfo                  *efaInfoXML      `xml:"efaInfo,omitempty"`
+}
+
+func (t InstanceType) networkInfoXML() networkInfoXML {
+	out := networkInfoXML{
+		NetworkPerformance: t.NetworkPerformance, MaximumNetworkInterfaces: t.maximumNetworkInterfaces(),
+		MaximumNetworkCards: len(t.NetworkCards), EFASupported: t.EFASupported,
+	}
+	for i, c := range t.NetworkCards {
+		out.NetworkCards = append(out.NetworkCards, networkCardXML{i, c.NetworkPerformance, c.MaximumNetworkInterfaces})
+	}
+	if t.EFASupported {
+		out.EFAInfo = &efaInfoXML{t.MaximumEFAInterfaces}
+	}
+	return out
 }
 
 func instanceTypeFields(t *InstanceType) func(string) ([]string, bool) {
@@ -563,6 +658,19 @@ func instanceTypeFields(t *InstanceType) func(string) ([]string, bool) {
 			return []string{strconv.Itoa(t.VCPUs)}, true
 		case "memory-info.size-in-mib":
 			return []string{strconv.Itoa(t.MemoryMiB)}, true
+		case "network-info.efa-supported":
+			return []string{strconv.FormatBool(t.EFASupported)}, true
+		case "network-info.efa-info.maximum-efa-interfaces":
+			if !t.EFASupported {
+				return nil, true
+			}
+			return []string{strconv.Itoa(t.MaximumEFAInterfaces)}, true
+		case "network-info.maximum-network-cards":
+			return []string{strconv.Itoa(len(t.NetworkCards))}, true
+		case "network-info.maximum-network-interfaces":
+			return []string{strconv.Itoa(t.maximumNetworkInterfaces())}, true
+		case "network-info.network-performance":
+			return one(t.NetworkPerformance), true
 		}
 		return nil, false
 	}
@@ -614,6 +722,7 @@ func (s *Server) describeInstanceTypes(c *call) (response, *apiError) {
 		out := instanceTypeXML{
 			InstanceType: t.InstanceType, CurrentGeneration: t.InstanceType != defaultInstanceType,
 			SupportedRootDeviceTypes: []string{"ebs"}, SupportedVirtualizationTypes: []string{"hvm"},
+			NetworkInfo: t.networkInfoXML(),
 		}
 		d := t.defaultCPUOptions()
 		out.VCPUInfo.DefaultVCPUs, out.MemoryInfo.SizeInMiB = t.VCPUs, t.MemoryMiB

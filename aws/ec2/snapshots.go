@@ -1,6 +1,9 @@
 package ec2
 
 import (
+	"cmp"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -11,8 +14,11 @@ import (
 const (
 	snapshotPending   = "pending"
 	snapshotCompleted = "completed"
+	snapshotError     = "error"
 	storageStandard   = "standard"
 )
+
+var snapshotStates = []string{snapshotPending, snapshotCompleted, snapshotError}
 
 // Snapshot is an EBS snapshot.
 type Snapshot struct {
@@ -24,16 +30,20 @@ type Snapshot struct {
 	VolumeSize  int
 	Description string
 	Encrypted   bool
-	// State is "pending" or "completed".
-	State     string
-	StartTime time.Time
-	Tags      map[string]string
+	// State is "pending", "completed" or "error".
+	State string
+	// StateMessage says why a snapshot in the error state failed.
+	StateMessage string
+	StartTime    time.Time
+	Tags         map[string]string
 	// SourceRegion and SourceSnapshotID name the snapshot a copy was made
 	// from, and are empty for a snapshot of a volume.
 	SourceRegion     string
 	SourceSnapshotID string
 
 	wait int
+	// failure, when set, is the message a pending snapshot fails with.
+	failure string
 }
 
 func (snap *Snapshot) clone() Snapshot {
@@ -49,7 +59,18 @@ func (snap *Snapshot) progress() string {
 	return "0%"
 }
 
-// advanceSnapshot counts a describe of snap, completing it once enough have
+// settle completes a pending snapshot, or fails it.
+func (snap *Snapshot) settle() {
+	if snap.State != snapshotPending {
+		return
+	}
+	snap.State, snap.wait = snapshotCompleted, 0
+	if snap.failure != "" {
+		snap.State, snap.StateMessage = snapshotError, snap.failure
+	}
+}
+
+// advanceSnapshot counts a describe of snap, settling it once enough have
 // seen it pending. The caller holds s.mu.
 func (s *Server) advanceSnapshot(snap *Snapshot) {
 	if snap.State != snapshotPending || s.settleAfter < 0 {
@@ -59,27 +80,28 @@ func (s *Server) advanceSnapshot(snap *Snapshot) {
 		snap.wait--
 		return
 	}
-	snap.State = snapshotCompleted
+	snap.settle()
 }
 
 type snapshotXML struct {
-	SnapshotID  string   `xml:"snapshotId"`
-	VolumeID    string   `xml:"volumeId"`
-	Status      string   `xml:"status"`
-	StartTime   string   `xml:"startTime"`
-	Progress    string   `xml:"progress"`
-	VolumeSize  int      `xml:"volumeSize"`
-	Description string   `xml:"description"`
-	Encrypted   bool     `xml:"encrypted"`
-	StorageTier string   `xml:"storageTier"`
-	Tags        []tagXML `xml:"tagSet>item,omitempty"`
+	SnapshotID   string   `xml:"snapshotId"`
+	VolumeID     string   `xml:"volumeId"`
+	Status       string   `xml:"status"`
+	StateMessage string   `xml:"statusMessage,omitempty"`
+	StartTime    string   `xml:"startTime"`
+	Progress     string   `xml:"progress"`
+	VolumeSize   int      `xml:"volumeSize"`
+	Description  string   `xml:"description"`
+	Encrypted    bool     `xml:"encrypted"`
+	StorageTier  string   `xml:"storageTier"`
+	Tags         []tagXML `xml:"tagSet>item,omitempty"`
 }
 
 func (snap *Snapshot) xml() snapshotXML {
 	return snapshotXML{
-		SnapshotID: snap.SnapshotID, VolumeID: snap.VolumeID, Status: snap.State, StartTime: snap.StartTime.UTC().Format(timeFormat),
-		Progress: snap.progress(), VolumeSize: snap.VolumeSize, Description: snap.Description, Encrypted: snap.Encrypted,
-		StorageTier: storageStandard, Tags: tagSet(snap.Tags),
+		SnapshotID: snap.SnapshotID, VolumeID: snap.VolumeID, Status: snap.State, StateMessage: snap.StateMessage,
+		StartTime: snap.StartTime.UTC().Format(timeFormat), Progress: snap.progress(), VolumeSize: snap.VolumeSize,
+		Description: snap.Description, Encrypted: snap.Encrypted, StorageTier: storageStandard, Tags: tagSet(snap.Tags),
 	}
 }
 
@@ -164,13 +186,16 @@ func (s *Server) createSnapshot(c *call) (response, *apiError) {
 	if err != nil {
 		return nil, err
 	}
+	if vol.State == stateDeleting || vol.State == volumeError {
+		return nil, volumeIncorrectState(vol)
+	}
 	id := c.id
 	if id == "" {
 		id = unusedID(s, "snap", rs.snapshots)
 	}
 	snap := &Snapshot{
 		Region: c.region, SnapshotID: id, VolumeID: volumeID, VolumeSize: vol.Size, Description: desc, Encrypted: vol.Encrypted,
-		State: snapshotPending, StartTime: time.Now(), Tags: maps.Clone(tags), wait: max(s.settleAfter, 0),
+		State: snapshotPending, StartTime: time.Now(), Tags: maps.Clone(tags), wait: max(s.settleAfter, 0), failure: c.failure,
 	}
 	rs.snapshots[id] = snap
 	return &createSnapshotResponse{snapshotXML: snap.xml()}, nil
@@ -229,7 +254,7 @@ func (s *Server) copySnapshot(c *call) (response, *apiError) {
 	snap := &Snapshot{
 		Region: c.region, SnapshotID: id, VolumeID: copyVolumeID, VolumeSize: src.VolumeSize, Description: desc,
 		Encrypted: src.Encrypted || encrypted, State: snapshotPending, StartTime: time.Now(), Tags: maps.Clone(tags),
-		SourceRegion: sourceRegion, SourceSnapshotID: sourceID, wait: max(s.settleAfter, 0),
+		SourceRegion: sourceRegion, SourceSnapshotID: sourceID, wait: max(s.settleAfter, 0), failure: c.failure,
 	}
 	rs.snapshots[id] = snap
 	return &copySnapshotResponse{SnapshotID: id, Tags: tagSet(snap.Tags)}, nil
@@ -311,14 +336,48 @@ func (s *Server) deleteSnapshot(c *call) (response, *apiError) {
 
 // Snapshots returns every snapshot the server holds, ordered by region and ID.
 func (s *Server) Snapshots() []Snapshot {
+	return collect(s, func(rs *regionState) map[string]*Snapshot { return rs.snapshots }, (*Snapshot).clone)
+}
+
+// PutSnapshot stores snap in region as if it had been created, replacing a
+// snapshot with the same ID, and returns it as stored. It fills in what snap
+// leaves empty: the ID, the size (8 GiB), the start time and the state,
+// completed. A pending snapshot completes as one a call made would. Use it
+// to set up state, such as a snapshot that failed, with the State "error"
+// and a StateMessage, or one an AWS service made: its tags may have keys
+// starting with "aws:", which EC2 reserves for services such as AWS Backup
+// and Data Lifecycle Manager, and which callers cannot set or remove.
+func (s *Server) PutSnapshot(region string, snap Snapshot) (Snapshot, error) {
+	switch {
+	case snap.SnapshotID != "" && !strings.HasPrefix(snap.SnapshotID, "snap-"):
+		return Snapshot{}, fmt.Errorf("ec2: invalid snapshot ID %q", snap.SnapshotID)
+	case snap.State != "" && !slices.Contains(snapshotStates, snap.State):
+		return Snapshot{}, fmt.Errorf("ec2: invalid snapshot state %q", snap.State)
+	case snap.StateMessage != "" && snap.State != snapshotError:
+		return Snapshot{}, errors.New("ec2: only a snapshot in the error state has a state message")
+	case snap.VolumeSize < 0 || snap.VolumeSize > maxVolumeSize:
+		return Snapshot{}, fmt.Errorf("ec2: snapshot size %d is out of range", snap.VolumeSize)
+	}
+	if err := validateSeededTags(snap.Tags); err != nil {
+		return Snapshot{}, err
+	}
+	snap.Region, snap.State = region, cmp.Or(snap.State, snapshotCompleted)
+	snap.VolumeSize = cmp.Or(snap.VolumeSize, defaultVolumeSize)
+	snap.Tags, snap.failure = maps.Clone(snap.Tags), ""
+	if snap.StartTime.IsZero() {
+		snap.StartTime = time.Now()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []Snapshot
-	for _, region := range slices.Sorted(maps.Keys(s.regions)) {
-		rs := s.regions[region]
-		for _, id := range slices.Sorted(maps.Keys(rs.snapshots)) {
-			out = append(out, rs.snapshots[id].clone())
-		}
+	rs := s.region(region)
+	if snap.SnapshotID == "" {
+		snap.SnapshotID = unusedID(s, "snap", rs.snapshots)
 	}
-	return out
+	snap.wait = 0
+	if snap.State == snapshotPending {
+		snap.wait = max(s.settleAfter, 0)
+	}
+	stored := snap
+	rs.snapshots[snap.SnapshotID] = &stored
+	return stored.clone(), nil
 }
