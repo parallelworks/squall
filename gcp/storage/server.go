@@ -11,7 +11,8 @@
 //
 // It covers:
 //
-//   - buckets: insert, get, list, patch, delete, lockRetentionPolicy, restore;
+//   - buckets: insert, get, list, patch, delete, lockRetentionPolicy, restore,
+//     getIamPolicy, setIamPolicy, testIamPermissions;
 //   - objects: insert by multipart or media upload, get (metadata only),
 //     patch, update, list, delete, restore;
 //   - managedFolders: insert, get, list, delete.
@@ -37,9 +38,10 @@
 //     retentionPolicy, defaultEventBasedHold, softDeletePolicy, billing,
 //     objectRetention and iamConfiguration are rejected with 400, as are
 //     other unknown fields and ACLs other than private and projectPrivate.
-//     cors, encryption, rpo and iamConfiguration.publicAccessPrevention are
-//     recorded, not enforced. There are no IAM policies on buckets, objects
-//     or managed folders, and no lifecycle, autoclass, hardDeletePause or
+//     cors, encryption and rpo are recorded, not enforced, and
+//     iamConfiguration.publicAccessPrevention is enforced only on bucket IAM
+//     policies. There are no IAM policies on objects or managed folders, and
+//     no lifecycle, autoclass, hardDeletePause or
 //     hierarchical namespace. buckets.patch has patch semantics: it merges
 //     labels, deleting one set to null, and clears labels, versioning,
 //     cors, encryption, rpo, retentionPolicy, defaultEventBasedHold or
@@ -113,6 +115,50 @@
 //     the Go client use, or maxResults, which the reference names; both, if
 //     set, must agree. It lists in name order. update, the IAM policy
 //     methods and rapidCacheConfig are not supported.
+//   - A bucket's IAM policy is kind storage#policy with resourceId
+//     projects/_/buckets/{bucket}. A new bucket's grants the project's
+//     convenience values what Cloud Storage's do: legacyBucketOwner to
+//     projectEditor and projectOwner and legacyBucketReader to
+//     projectViewer, and, when it is created with uniform bucket-level
+//     access, legacyObjectOwner and legacyObjectReader to the same; the
+//     members are listed in order (inferred). [Server.BucketPolicy] reads a
+//     policy and [Server.PutBucketPolicy] sets one, checked as setIamPolicy
+//     checks it. The etag is "CAE=" for a new bucket's policy and changes
+//     with each set (the sequence is inferred). setIamPolicy replaces the
+//     bindings and ignores kind and resourceId, as its reference says; an
+//     etag that is not the policy's fails with 412 conditionNotMet, and none
+//     overwrites. The Go client retries a setIamPolicy only when it carries
+//     an etag, so a set that took effect but whose response was lost leaves
+//     the caller's etag stale, and the client's own retry fails with 412
+//     conditionNotMet: read the policy again before setting it again. Roles
+//     are roles/storage.* or custom roles of a project or organization, and
+//     members are allUsers, allAuthenticatedUsers or user:, serviceAccount:,
+//     group:, domain:, projectOwner:, projectEditor:, projectViewer:,
+//     principal:, principalSet: or deleted: members, with an email where the
+//     type takes one; anything else fails with 400 invalid (messages
+//     inferred). Neither is looked up, but [WithServiceAccountLookup] makes a
+//     serviceAccount: member its lookup does not know fail with 400 invalid
+//     and Cloud Storage's message "Service account {email} does not exist.",
+//     as a service account IAM has not propagated yet does. A binding with a
+//     condition needs policy version 3 and uniform bucket-level access, as
+//     the docs require, and reading a policy that has one needs
+//     optionsRequestedPolicyVersion 3; uniform access cannot be turned off
+//     while one remains. These fail with 400 invalid (status and messages
+//     inferred). A policy reads back as version 3 when a binding has a
+//     condition and 1 otherwise. Conditions are kept, not evaluated. With
+//     publicAccessPrevention enforced, a set that adds allUsers or
+//     allAuthenticatedUsers to a role fails with 412, as the docs say
+//     (reason and message inferred); inherited never enforces it, as there
+//     are no organization policies. Legacy bucket roles are not tied to
+//     ACLs, which are not modeled. A soft-deleted bucket keeps its policy,
+//     and a restored one has it back (inferred). testIamPermissions answers
+//     with the permissions in the request that the server's [access.Policy]
+//     grants, or all of them without [WithPolicy], not those the bucket's
+//     policy grants, and none on a bucket held by [Server.PutForeignBucket]
+//     (inferred). It fails with 400 for storage.buckets.list and
+//     storage.buckets.create, as its reference says, and for a permission
+//     not of the form storage.{buckets,objects,managedFolders}.{capability}
+//     (status and messages inferred).
 //   - A retention policy's retentionPeriod is greater than 0 and at most
 //     3,155,760,000 seconds (100 years), and its effectiveTime is when it
 //     was set or its period last changed (inferred). Each object reports
@@ -220,8 +266,9 @@
 // /storage/v1/, such as "b/my-bucket", "b/my-bucket/o/my-object" or
 // "b/my-bucket/managedFolders/logs/", unescaped and with the managed
 // folder's trailing "/"; an insert names the bucket, object or managed
-// folder it creates, and buckets.list names
-// "projects/my-project/b". The JSON API has no long-running operations, so
+// folder it creates, buckets.list names "projects/my-project/b", and the
+// bucket IAM methods name the bucket, such as "b/my-bucket" for
+// "storage.buckets.setIamPolicy". The JSON API has no long-running operations, so
 // [fault.ModeFailOperation] fails a call as [fault.ModeReject] does. Its
 // errors carry no google.rpc.Code, so [fault.Fault.RPCCode] is ignored.
 //
@@ -237,7 +284,9 @@
 // a managedFolders.delete with allowNonEmpty=true needs
 // storage.managedFolders.setIamPolicy, and an objects.restore with
 // copySourceAcl=true in a bucket without uniform bucket-level access
-// storage.objects.setIamPolicy.
+// storage.objects.setIamPolicy. getIamPolicy and setIamPolicy need
+// storage.buckets.getIamPolicy and storage.buckets.setIamPolicy, and
+// testIamPermissions needs none, as its reference says.
 // projection=full needs nothing more: Cloud Storage leaves out the ACLs a
 // caller may not read rather than refusing the call, and the official
 // clients ask for it on every get and list. Permissions are not checked
@@ -285,10 +334,11 @@ const (
 
 // Server is a stand-in for the Cloud Storage JSON API. Create one with [New]. It is safe for concurrent use.
 type Server struct {
-	mux    *http.ServeMux
-	faults *fault.Injector
-	policy *access.Policy
-	now    func() time.Time
+	mux             *http.ServeMux
+	faults          *fault.Injector
+	policy          *access.Policy
+	now             func() time.Time
+	serviceAccounts func(email string) bool
 
 	mu             sync.Mutex
 	buckets        map[string]*bucket
@@ -365,6 +415,9 @@ func (s *Server) registerRoutes() {
 	s.route("POST "+bucket+"/lockRetentionPolicy", "storage.buckets.lockRetentionPolicy", s.lockRetentionPolicy, bucketTarget,
 		"ifMetagenerationMatch")
 	s.route("POST "+bucket+"/restore", "storage.buckets.restore", s.restoreBucket, bucketTarget, "generation", "projection")
+	s.route("GET "+bucket+"/iam", "storage.buckets.getIamPolicy", s.getBucketPolicy, bucketTarget, "optionsRequestedPolicyVersion")
+	s.route("PUT "+bucket+"/iam", "storage.buckets.setIamPolicy", s.setBucketPolicy, bucketTarget)
+	s.route("GET "+bucket+"/iam/testPermissions", "storage.buckets.testIamPermissions", s.testBucketPermissions, bucketTarget, "permissions")
 	s.route("POST "+bucket+"/managedFolders", "storage.managedFolders.insert", s.insertFolder, folderInsertTarget)
 	s.route("GET "+bucket+"/managedFolders", "storage.managedFolders.list", s.listFolders, nil,
 		"prefix", "pageToken", "pageSize", "maxResults")

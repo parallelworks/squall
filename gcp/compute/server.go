@@ -37,15 +37,22 @@
 //
 // Other methods answer 404. Where it differs from Compute Engine:
 //
-//   - Changes to instances, disks and snapshots finish before the call that
-//     makes them returns, so the SDK's Operation.Wait returns at once.
-//     [WithSettleAfter] holds them in progress, with their operation RUNNING,
-//     for more reads or until [Server.Settle]: a new instance is PROVISIONING
-//     and then STAGING, a stopping or deleted one STOPPING, a starting or
-//     resuming one STAGING, a suspending one SUSPENDING, a new snapshot
-//     CREATING and a deleted one DELETING. A
-//     change to an instance that has another in progress finishes that one
-//     first. Every other change finishes before its call returns.
+//   - Changes to instances, disks, snapshots and addresses finish before the
+//     call that makes them returns, so the SDK's Operation.Wait returns at
+//     once. [WithSettleAfter] holds them in progress, with their operation
+//     RUNNING, for more reads or until [Server.Settle]: a new instance is
+//     PROVISIONING and then STAGING, a stopping or deleted one STOPPING, a
+//     starting or resuming one STAGING, a suspending one SUSPENDING, a new
+//     snapshot CREATING and a deleted one DELETING, and a new address,
+//     regional or global, RESERVING with no address field until it is
+//     RESERVED with its IP. Addresses have no state for deletion, so a
+//     deleted address keeps its status until its delete finishes. The IP a
+//     RESERVING address will hold is taken already: no other address or
+//     instance can have it. [Server.PutAddress] sets up an address another
+//     caller is reserving, RESERVING until [Server.Settle] whatever the
+//     reads. A change to an instance or address that has another in
+//     progress finishes that one first. Every other change finishes before
+//     its call returns.
 //   - A call that repeats an earlier call's requestId in the same project, for
 //     the same method, gets that call's operation back without taking effect
 //     again. The server keeps the last 10,000 operations.
@@ -287,11 +294,11 @@ func WithClock(now func() time.Time) Option {
 	return func(s *Server) { s.now = now }
 }
 
-// WithSettleAfter sets how many reads see a change to an instance, disk or
-// snapshot in progress before it finishes: gets and lists that return the
-// resource, and gets of its operation. The default, 0, finishes every change
-// before the call that makes it returns, so the operation it answers with is
-// already done. A negative n finishes changes only on [Server.Settle]. An
+// WithSettleAfter sets how many reads see a change to an instance, disk,
+// snapshot or address in progress before it finishes: gets and lists that
+// return the resource, and gets of its operation. The default, 0, finishes
+// every change before the call that makes it returns, so the operation it
+// answers with is already done. A negative n finishes changes only on [Server.Settle]. An
 // operations.wait finishes the operation it waits for unless n is negative.
 func WithSettleAfter(n int) Option {
 	return func(s *Server) { s.settleAfter = n }
