@@ -16,7 +16,7 @@
 //     which deletes everything in the group that nothing outside it uses, and
 //     validate and move resources from one group to another;
 //   - Microsoft.Resources tags: the tags at a group's or resource's scope
-//     (get);
+//     (get, and update by merging, replacing or deleting tags);
 //   - Microsoft.Network: virtual networks, NAT gateways, load balancers,
 //     network security groups, network interfaces, public IP addresses and
 //     private endpoints (create or update, update tags, get, delete and list
@@ -169,7 +169,8 @@
 //     Azure may leave the resource Failed; [Server.FailProvisioning] sets up
 //     a resource in that state.
 //   - Resource names, subscription IDs and locations are not validated, and
-//     names match without regard to case. Tags are not validated. Fields the
+//     names match without regard to case. Tags are not validated, except for
+//     the 50-tag limit of a PATCH of the tags at a scope. Fields the
 //     server only records keep the JSON the caller sent; fields it does not
 //     know are rejected with InvalidRequestContent, and values it does not
 //     model, such as a Flexible scale set's capacity, with BadRequest.
@@ -925,8 +926,28 @@
 //     assignment at the scope, so the server models none.
 //   - Tags at a group's or a located resource's scope
 //     (Microsoft.Resources/tags/default) answer its tags, or 404
-//     ResourceNotFound or ResourceGroupNotFound when it does not exist;
-//     writing them at a scope is not served.
+//     ResourceNotFound or ResourceGroupNotFound when it does not exist. A
+//     PATCH (Tags - Update At Scope) changes the tags a GET of the group or
+//     resource shows and answers 200 with the tags that result, never the 202
+//     the API also allows. Replace sets exactly the tags given, Merge adds
+//     the new names and sets the values of the others, and Delete removes
+//     each tag given by name alone, with an empty or null value, or by name
+//     and value, deleting it only when its value is the one given, as tag
+//     values are case-sensitive; that a name alone is sent with an empty
+//     value is inferred. Names match without regard to case, as Microsoft
+//     documents. Which spelling a tag keeps when Merge gives its name in
+//     another case is undocumented: it keeps its own, as Merge updates the
+//     values of existing names. A body whose names differ only in case
+//     fails with 400 as not supported. A change that would leave more than
+//     50 tags fails with InvalidTags, "Too many tags specified. Requested tag
+//     count - '51'. Maximum number of tags allowed - '50'.", the code and
+//     message Microsoft's Az.Migrate PowerShell module raises for the limit,
+//     as it raises Azure's own InvalidTagNameCharacters; the status, 400, is
+//     inferred. A change to a resource with another in progress is answered
+//     as its provider answers one, and in a group being deleted fails with
+//     ResourceGroupBeingDeleted. Tags at a subscription's scope, the PUT and
+//     DELETE that set or remove all of a scope's tags, and predefined tag
+//     names are not served.
 //   - A NetApp change in progress answers with an Azure-AsyncOperation URL
 //     under Microsoft.NetApp/locations/{location}/operationResults, whose
 //     status reads as the state the resource shows, such as Creating or
@@ -1299,8 +1320,10 @@
 // scale set VM needs
 // Microsoft.Compute/virtualMachineScaleSets/virtualMachines/write; its data
 // disks' linked checks are not modeled. Reading tags at
-// a scope needs Microsoft.Resources/tags/read, and listing effective
-// permissions Microsoft.Authorization/permissions/read. Blob service calls need
+// a scope needs Microsoft.Resources/tags/read and updating them
+// Microsoft.Resources/tags/write; Azure also lets write access to the
+// resource itself tag it, which is not modeled. Listing effective
+// permissions needs Microsoft.Authorization/permissions/read. Blob service calls need
 // the data actions Microsoft lists for each operation, such as
 // Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read for
 // List Blobs (and blobs/tags/read with include=tags), blobs/add/action or
