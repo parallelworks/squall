@@ -90,6 +90,28 @@ func TestDeleteObjectsFailsKeysOneByOne(t *testing.T) {
 	}
 }
 
+func TestAKeysLostResponseFailsOnlyTheKey(t *testing.T) {
+	faults := fault.New().Add(fault.Rule{Method: "s3.DeleteObjects", Resource: "data/a", Fault: fault.LoseResponse()})
+	s := s3.New(s3.WithFaults(faults))
+	if _, err := s.PutBucket(s3.Bucket{Name: "data", Region: "us-east-1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"a", "b"} {
+		if _, err := s.PutObject("data", key, []byte(key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := newClient(t, s, "us-east-1")
+	out, err := c.DeleteObjects(t.Context(), &awss3.DeleteObjectsInput{Bucket: aws.String("data"), Delete: &types.Delete{Objects: []types.ObjectIdentifier{{Key: aws.String("a")}, {Key: aws.String("b")}}}})
+	if err != nil || len(out.Errors) != 1 || aws.ToString(out.Errors[0].Key) != "a" || aws.ToString(out.Errors[0].Code) != "ServiceUnavailable" ||
+		len(out.Deleted) != 1 || aws.ToString(out.Deleted[0].Key) != "b" {
+		t.Fatalf("delete objects = %+v, %v", out, err)
+	}
+	if keys, _ := keysLeft(s, "data", ""); !slices.Equal(keys, []string{"a"}) {
+		t.Fatalf("left %v", keys)
+	}
+}
+
 func TestAWholeDeleteObjectsRuleDecidesNoKey(t *testing.T) {
 	faults := fault.New().Add(fault.Rule{Method: "s3.DeleteObjects", Nth: 1, Fault: fault.LoseResponse()})
 	s := s3.New(s3.WithFaults(faults))

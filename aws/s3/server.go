@@ -33,12 +33,17 @@
 //     another region than the request's fails with 301 PermanentRedirect and
 //     the bucket's region in the x-amz-bucket-region header, which the SDK
 //     does not follow.
-//   - [Server.PutForeignBucket] holds a name for another account: creating
-//     it fails with BucketAlreadyExists, HeadBucket with 403 and the bucket's
-//     region, and every other call on it with AccessDenied. ListBuckets
-//     lists only the account's own. [WithPolicy] denies calls by IAM
-//     action, and other access denials are a fault rule away, such as
-//     fault.Reject(403, "AccessDenied").
+//   - [Server.PutForeignBucket] holds a name for another account, with the
+//     read actions that bucket's policy grants this one, if any. Creating it
+//     fails with BucketAlreadyExists. A call that needs only granted actions
+//     reads it as an empty bucket with no tags or configuration, so with
+//     s3:ListBucket HeadBucket answers 200 and the bucket's region. Without
+//     a grant, HeadBucket fails with 403 and the bucket's region, and any
+//     other call with AccessDenied, as S3 refuses even a call the server does
+//     not implement, such as GetObject. ListBuckets, with or without its
+//     filters, lists only the account's own buckets, as S3 does, so it never
+//     shows one. [WithPolicy] denies calls by IAM action, and other access
+//     denials are a fault rule away, such as fault.Reject(403, "AccessDenied").
 //   - CreateBucket takes a LocationConstraint that must name the request's
 //     region, and none for us-east-1, where naming us-east-1 fails with
 //     InvalidLocationConstraint. Any other mismatch fails with
@@ -136,6 +141,12 @@
 //     then newest first, and its markers are positions, so a page may follow
 //     one whose versions were deleted; it takes no delimiter or
 //     encoding-type.
+//   - DeleteObjects answers each key on its own, in a 200 response, as S3
+//     does: a key over 1024 bytes fails with KeyTooLongError and a malformed
+//     version ID with NoSuchVersion, while the other keys are deleted. A
+//     well-formed version ID that names no version deletes successfully, as
+//     S3 confirms the delete of a missing object, so any other per-key
+//     NoSuchVersion comes from a fault.
 //   - ListObjectsV2 lists each key whose newest version is not a delete
 //     marker, in UTF-8 binary order, and rolls keys up into CommonPrefixes
 //     by delimiter. Its continuation token encodes the last key or common
@@ -178,6 +189,21 @@
 // fault's Reason is the error code, except that the fault package's generic
 // reasons become InternalError, ServiceUnavailable (for 503) and SlowDown
 // (always 503).
+//
+// S3 answers DeleteObjects in one response, which a rule with no Resource,
+// or with the bucket's, rejects, loses or fails whole. A rule whose Resource
+// names one of its keys, as "bucket/key", or one version of it, as
+// "bucket/key?versionId=v", instead fails that key alone
+// ([fault.Injector.DecideItem]): its entry in the result is an Error whose
+// Code is the fault's Reason, mapped as above, so any code passes, and whose
+// Message is the fault's, while the other keys proceed. A key is put to the
+// rules only once its own checks and the policy's pass, and a rule naming
+// its version decides before one naming the key. A [fault.ModeFailAfter]
+// fault deletes the key first where it can be deleted, as S3 can report an
+// error for a delete that took effect. Every other mode, a lost response or
+// a delay included, fails the key as [fault.ModeReject] does and keeps it,
+// since only the whole response can be lost or delayed: a test loses one
+// with a rule that names no key.
 //
 // A lost response aborts the handler with [http.ErrAbortHandler] after
 // sending the response header, so the [http.Server] serving it closes the
