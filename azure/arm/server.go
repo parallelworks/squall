@@ -29,12 +29,12 @@
 //     MissingRegistrationForLocation), and A record sets (create or update,
 //     get, delete);
 //   - Microsoft.Compute virtual machines: create or update, update, get,
-//     list in a group, instance view, deallocate, power off, start and
-//     delete, their data disks, and their extensions (create or update, get,
-//     list on a VM and delete);
+//     list in a group or a subscription, instance view, deallocate, power
+//     off, start and delete, their data disks, and their extensions (create
+//     or update, get, list on a VM and delete);
 //   - Microsoft.Compute scale sets in the Uniform orchestration mode: create
 //     or update, update, get, list in a group, delete and delete instances,
-//     and their VMs (list, get);
+//     and their VMs (list, get, and update with their data disks);
 //   - Microsoft.Compute resource SKUs: list, as [WithResourceSKUs] sets them;
 //   - Microsoft.Compute Marketplace VM images: a location's publishers, a
 //     publisher's offers, an offer's SKUs and a SKU's versions (list), and a
@@ -302,7 +302,8 @@
 //     OperationNotAllowed, naming the VM. A disk's LastOwnershipUpdateTime,
 //     capitalized as Azure writes it, is when a VM last attached or released
 //     it, or was last deallocated or started while holding it, and is absent
-//     until then. The disks of scale set VMs are not modeled.
+//     until then. A scale set VM's OS disk is not a disk the server holds;
+//     its data disks are, as below.
 //   - A VM's PATCH takes tags and storageProfile.dataDisks. The OS disk and
 //     image reference it sends back are kept as they were, except that
 //     renaming the OS disk fails with PropertyChangeNotAllowed; other
@@ -330,6 +331,34 @@
 //     elsewhere has attached fails with ResourceGroupDeletionBlocked, as an
 //     attached disk cannot be deleted. caching, writeAcceleratorEnabled and
 //     detachOption are recorded, not modeled.
+//   - A scale set VM's update (a PUT of the VM) attaches and detaches its
+//     data disks as a VM's PUT does: the same luns, createOption Attach, a
+//     disk another VM or scale set VM holds failing with 409
+//     OperationNotAllowed, and a disk left out of dataDisks, or marked
+//     toBeDetached, detached. Unlike a VM's, each data disk must be a disk
+//     the server holds, or the update fails with 404 NotFound, and be in the
+//     scale set's location, or it fails with 400 InvalidParameter; both codes
+//     are inferred, from how a VM's network interface is refused for the same
+//     reasons. A VM's data disks are recorded without these two checks, as
+//     above. The disk shows the scale set VM's ID as its managedBy, and the
+//     scale set VM shows each data disk in storageProfile.dataDisks with its
+//     lun, managedDisk.id and createOption Attach, an empty list when it has
+//     none. Deleting the scale set VM, or its scale set, releases its data
+//     disks, deleting those whose deleteOption is Delete. The update takes
+//     storageProfile, whose osDisk and imageReference are kept as they were
+//     (renaming the OS disk fails with 409 PropertyChangeNotAllowed), and the
+//     read-only properties a GET shows; the others, identity, plan and zones
+//     fail with 400 as not supported, as do tags that differ from the scale
+//     set's, which a scale set VM shows. It answers 200 at once, or 202 with
+//     an Azure-AsyncOperation and a Location URL while in progress, the VM
+//     showing Updating, as the API defines; a newer update preempts it, as
+//     for a VM.
+//   - Listing the VMs of a subscription takes the options the API documents
+//     for it: statusOnly, true or false, which with true shows each VM's
+//     instance view; a $filter of virtualMachineScaleSet/id eq '{id}', which
+//     matches a VM's virtualMachineScaleSet; and $expand=instanceView, only
+//     with that filter. Any other filter or value fails with 400. The VMs are
+//     ordered by ID; scale set VMs are not listed.
 //   - A VM extension create answers 201, and an update 200, with an
 //     Azure-AsyncOperation URL under
 //     Microsoft.Compute/locations/{location}/operations; a delete in progress
@@ -1206,7 +1235,10 @@
 // inferred. Reading Marketplace images needs
 // Microsoft.Compute/locations/publishers/read for publishers, and
 // .../publishers/artifacttypes/offers/read, .../offers/skus/read and
-// .../offers/skus/versions/read for offers, SKUs and versions. Reading tags at
+// .../offers/skus/versions/read for offers, SKUs and versions. Updating a
+// scale set VM needs
+// Microsoft.Compute/virtualMachineScaleSets/virtualMachines/write; its data
+// disks' linked checks are not modeled. Reading tags at
 // a scope needs Microsoft.Resources/tags/read, and listing effective
 // permissions Microsoft.Authorization/permissions/read. Blob service calls need
 // the data actions Microsoft lists for each operation, such as
