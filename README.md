@@ -20,17 +20,20 @@ failure replays from its seed.
 
 | Package | What it does |
 | --- | --- |
-| [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. On the Google stand-ins that report a `google.rpc.Code` (Managed Lustre, Service Networking, Service Usage, Resource Manager and BigQuery) a fault can choose the code it ends with, such as `ABORTED` or `UNKNOWN`, which an HTTP status alone cannot name. |
+| [`fault`](https://pkg.go.dev/github.com/parallelworks/squall/fault) | Decides which calls fail and how: rejected, applied with the response lost, applied with an error, an operation that ends in an error, or slow. Scripted rules and a seeded random rate. On the Google stand-ins that report a `google.rpc.Code` (Managed Lustre, Filestore, Service Networking, Service Usage, Resource Manager and BigQuery) a fault can choose the code it ends with, such as `ABORTED` or `UNKNOWN`, which an HTTP status alone cannot name. |
 | [`access`](https://pkg.go.dev/github.com/parallelworks/squall/access) | Grants a set of permissions (Google Cloud IAM permissions, AWS IAM actions, Azure RBAC actions or OpenStack policy rules) and refuses calls that need one it lacks, with the error the cloud answers, including those a request's fields add and Azure's linked checks. Reports which permissions were needed but missing and which were granted but never used. |
 | [`aws/cur`](https://pkg.go.dev/github.com/parallelworks/squall/aws/cur) | AWS Cost and Usage Reports: report definitions (put with the API's field rules, a per-account limit and a check that the S3 bucket's policy allows report delivery, describe with pages, delete). |
 | [`aws/ec2`](https://pkg.go.dev/github.com/parallelworks/squall/aws/ec2) | Amazon EC2: instances (run with client tokens into a subnet, the default VPC or several network interfaces across an instance type's network cards, EFA included; describe with filters and pages, start, stop, terminate, change type or which attached volumes terminating deletes), images (describe, register from snapshots, deregister, or set up without a root device), instance types with their network cards and EFA support, EBS volumes (create, copy, describe, attach, detach, delete, optionally kept listed as `deleted`, or fail into `error`), EBS snapshots (create, copy across regions, describe with filters and pages, delete, or fail into `error`), placement groups (create, describe and delete, through `pending` and `deleting`), tags (create, delete, describe, with the reserved `aws:` tags AWS services set), Elastic IP addresses (allocate, describe, release, associate with an interface or instance, disassociate), network interfaces (create with client tokens, describe, delete, attaching and detaching), and VPC networking: default VPCs, VPCs and their DNS attributes, subnets and whether they map public IP addresses on launch, availability zones, internet gateways (create, attach, detach, delete), NAT gateways on Elastic IP addresses, route tables with their routes and subnet associations, DHCP options, security groups (create, describe groups and rules with filters and pages, authorize and revoke ingress and egress rules, delete) with each VPC's default group, and VPC attachments to transit gateways the test sets up, refusing deletes with dependencies as EC2 does. |
 | [`aws/efs`](https://pkg.go.dev/github.com/parallelworks/squall/aws/efs) | Amazon EFS: file systems (create with creation tokens and FileSystemAlreadyExists naming the existing one, performance and throughput modes and encryption, describe by ID or token or all with pages, delete refused with FileSystemInUse while mount targets remain), mount targets (create in subnets the test sets up, with an address from the subnet's range and one per availability zone and VPC as EFS enforces, describe by file system or ID with pages, delete), tags, and lifecycle states from creating to available and from deleting to gone that a test can hold. |
+| [`aws/iam`](https://pkg.go.dev/github.com/parallelworks/squall/aws/iam) | AWS Identity and Access Management: roles (create with IAM's checks of names, paths, trust policies and tags, get, delete refusing a role that still has policies attached), their managed policies (attach within the per-role quota, detach, list with path prefixes and pages), and the policy simulator (SimulatePrincipalPolicy, which answers each action allowed or an implicit deny from the access policy the test grants a user, group or role, 100 results to a page). |
 | [`aws/route53`](https://pkg.go.dev/github.com/parallelworks/squall/aws/route53) | Amazon Route 53: public and private hosted zones (create with caller references, get, list and list by name with pages, delete), public zones' delegation sets, private zones' VPC associations, tags, and record sets (change in atomic batches with CREATE, UPSERT and DELETE, list with pages), and changes (get). |
 | [`aws/s3`](https://pkg.go.dev/github.com/parallelworks/squall/aws/s3) | Amazon S3: general purpose buckets (create, head, list with pages and filters, delete), their tags, versioning, policy, CORS rules and request payment, other accounts' buckets, whose policies may grant reads such as `HeadBucket`, objects (put, delete one or many, with per-key errors a fault can script, list with pages, prefixes and delimiters, list versions and delete markers), multipart uploads (create, upload parts, complete with S3's part checks, abort, list uploads and parts with pages), and Object Lock: bucket configuration with default retention, per-version GOVERNANCE and COMPLIANCE retention and legal holds that refuse deletes of a locked version, with governance bypass, on the server's clock. |
+| [`aws/sts`](https://pkg.go.dev/github.com/parallelworks/squall/aws/sts) | AWS Security Token Service: the caller's identity (GetCallerIdentity), the account, ARN and user ID the test gives each access key. |
 | [`azure/arm`](https://pkg.go.dev/github.com/parallelworks/squall/azure/arm) | Azure Resource Manager: resource groups (get, create or update, list with tag filters, list the resources in one, delete with everything in them that nothing outside uses), virtual machines (create or update, get, list, instance view, deallocate, start, delete) and their extensions (create or update, get, list, delete), Uniform scale sets (create or update, update, get, list, delete, delete instances) and their VMs, managed disks (VM OS disks included) and snapshots, with cross-region incremental snapshot copies whose completionPercent climbs to 100, Azure Compute Gallery galleries, image definitions and image versions with their replication status, virtual networks and their subnets, NAT gateways, public load balancers with backend pools and outbound rules, network security groups, network interfaces and public IP addresses, the IP configurations of scale set VMs, private DNS zones, virtual network links and A record sets, resource provider registration, storage accounts with their blob containers (soft-deleted ones listed, legal holds and immutability policies that block deletes), file shares with usage stats, snapshots and soft delete, queues and tables, Azure NetApp Files accounts, capacity pools, volumes, volume snapshots, caches, backup vaults with their backups, backup policies, snapshot policies and volume groups, the Blob service's data plane (containers, and block blobs put, listed with versions, snapshots, soft-deleted and uncommitted blobs, and deleted) with RBAC data actions and account network rules, Cost Management exports at a subscription's scope, Log Analytics workspaces (create or update, recover, get, list, delete with soft deletion) and the default workspace Application Insights makes for a component that names none, Cognitive Services deployments with partner model attestations, and long-running operations to poll. |
 | [`azure/graph`](https://pkg.go.dev/github.com/parallelworks/squall/azure/graph) | Microsoft Graph: the organization (list), a directory's domains (list) and users (create with Microsoft Entra's name and password rules, get by ID or user principal name, delete, permanently delete once deleted), with application permissions checked as Graph documents them. |
 | [`gcp/bigquery`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/bigquery) | BigQuery: datasets (insert with the API's ID and label rules, get, list with pages, patch friendly name, description and labels with etag checks, delete refusing a dataset that holds tables unless `deleteContents`), optionally refused in a project where a `gcp/serviceusage` server has not enabled the API. |
 | [`gcp/compute`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/compute) | Compute Engine: instances (bulkInsert, insert, get, list, aggregatedList, delete, stop, start, setLabels, setMachineType, addAccessConfig, attachDisk, detachDisk), disks (get, list, aggregatedList, insert, delete), snapshots (insert, get, list, delete), zones, regional addresses (get, list, insert, delete, setLabels) that are `RESERVING` while their insert runs, resource policies, instance templates, routes, custom mode VPC networks with their default route, subnetworks with secondary ranges, routers with Cloud NAT (insert, get, patch, delete, list, aggregatedList), firewalls, global addresses, likewise, including ranges for private services access, and zone, region and global operations (get, wait). |
+| [`gcp/filestore`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/filestore) | Filestore: instances (create with the API's tier, capacity, ID, file share, NFS export and network rules, get, list in a location or every location with pages, delete) that end in `ERROR` when their create fails, with blocks of addresses on their network that do not overlap, optionally checked against a `gcp/compute` server's networks and peered there, required to have a `gcp/servicenetworking` connection for private services access, and refused in a project where a `gcp/serviceusage` server has not enabled the API, and their long-running operations (get, list, delete, cancel). |
 | [`gcp/iam`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/iam) | IAM: service accounts (create with the API's account ID rules, get by email or unique ID under their project or `projects/-`, list with pages, delete, undelete within 30 days, enable, disable) and their keys (get, list by key type, delete), seeded by the test, in projects seeded by the test or held by a `gcp/resourcemanager` server. |
 | [`gcp/lustre`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/lustre) | Managed Lustre: instances (create with the API's capacity, tier, ID, filesystem, root squash and maintenance rules, get, list with filters on name, state, filesystem, network, description and labels, patch labels, description, gkeSupportEnabled and capacity, delete) and their long-running operations (get, list, delete, cancel). |
 | [`gcp/resourcemanager`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/resourcemanager) | Cloud Resource Manager: projects (get by ID or number, getIamPolicy, setIamPolicy with etag checks, testIamPermissions answered from the server's access policy), seeded by the test. |
@@ -77,8 +80,8 @@ for seed := range uint64(100) {
 }
 ```
 
-Managed Lustre, Service Networking, Service Usage, Resource Manager and
-BigQuery report a failure's `google.rpc.Code` by Google's mapping of its HTTP
+Managed Lustre, Filestore, Service Networking, Service Usage, Resource Manager
+and BigQuery report a failure's `google.rpc.Code` by Google's mapping of its HTTP
 status, so a failed operation with 409 ends `ALREADY_EXISTS` and one with 500
 ends `INTERNAL`. `WithRPCCode` chooses another code, such as `ABORTED`, which
 Google also sends as 409, or `UNKNOWN`, also sent as 500:
@@ -295,6 +298,43 @@ For Managed Lustre:
 - Fault method names are the API's method IDs, such as
   `lustre.projects.locations.instances.create`, and a rule's `Resource` is the
   path below `/v1/`, for a create the instance it makes.
+
+For Filestore:
+
+- Creates and deletes finish before the call that makes them returns, so the
+  SDK's `Wait` returns at once. `WithSettleAfter(n)` keeps the instance
+  `CREATING` or `DELETING`, with its operation not done, for `n` more reads of
+  it or its operation, or until the test calls `Settle`. A create whose
+  operation fails, as `fault.FailOperation` makes it, leaves the instance in
+  `ERROR` until it is deleted.
+- Tiers and capacities follow the instance creation guide, from `BASIC_HDD`'s
+  1 TiB to `ZONAL`'s 100 TiB in each tier's steps, and a tier is required.
+  Instance IDs, labels, the one file share and its NFS export options, and the
+  one network are checked as the API documents them; unset modes read back as
+  the API's defaults. `performanceConfig`, replication, tags, deletion
+  protection, Private Service Connect and restoring from a backup are rejected
+  with 400, so a `ZONAL` or `REGIONAL` instance below 1 TiB cannot be made.
+  Updates, snapshots and backups answer 404.
+- Each instance takes a block of addresses on its network (a /29 on a basic
+  tier, a /24 on `HIGH_SCALE_SSD` and a /26 on others), and its address is the
+  block's third. With `DIRECT_PEERING` the block is the `reservedIpRange` the
+  request gives or a free one in 10.0.0.0/8; with `PRIVATE_SERVICE_ACCESS` the
+  request names an allocated range, and the instance reads back the block it
+  took from it. `WithCompute` checks the network exists, keeps a block off its
+  subnetworks and allocated ranges, and peers the network compute holds while a
+  `DIRECT_PEERING` instance uses it. `WithServiceNetworking` requires a private
+  services access connection holding the named range. A create those checks
+  rule out ends its operation in `FAILED_PRECONDITION` and leaves no instance;
+  Filestore does not document its answer for a network that does not exist, so
+  that is inferred. A network whose project or name is malformed is rejected
+  with 400 `INVALID_ARGUMENT` before anything is looked up.
+- `WithServiceUsage` refuses calls in a project where a `gcp/serviceusage`
+  server has not enabled `file.googleapis.com`, with 403 `SERVICE_DISABLED`.
+- List takes no filter, which it rejects with 400; lists are ordered by name.
+  Fault method names are the API's method IDs, such as
+  `file.projects.locations.instances.create`, and a rule's `Resource` is the
+  path below `/v1/`, for a create the instance it makes. A failed create or
+  delete operation ends with the code `WithRPCCode` chooses, as above.
 
 For Amazon EC2:
 
@@ -604,6 +644,45 @@ For Amazon EFS:
 - A fault rule's `Resource` is the region and ID, such as
   `us-east-1/fs-…`, and for a create, the resource being created or the file
   system that holds the creation token.
+
+For AWS IAM:
+
+- There is one account, 123456789012 unless `WithAccount` sets another.
+  Signatures are not checked. Parameters are checked against the API
+  reference's lengths, patterns and ranges (`ValidationError`), and ones the
+  stand-in does not support, such as a permissions boundary, are rejected
+  with `InvalidInput`.
+- Role names are unique without regard to case. A role's trust policy comes
+  back URL-encoded, as IAM returns policy documents, and is checked for its
+  JSON shape and the 2,048-character quota, not for its principals. Inline
+  policies, instance profiles and permissions boundaries are not modeled, so
+  `DeleteRole` fails with `DeleteConflict` only while managed policies are
+  attached.
+- Managed policies are only names: any AWS managed policy ARN attaches, and a
+  customer managed one once `PutPolicy` holds it; others fail with
+  `NoSuchEntity`. A role holds 10, IAM's default quota, unless
+  `WithAttachedPolicyLimit` sets another or none. Attached policies list by
+  ARN, 100 to a page by default.
+- `SimulatePrincipalPolicy` answers for a user, group or role from the
+  `access.Policy` the test grants it with `WithPrincipal` or `PutPrincipal`:
+  each action is `allowed` when the policy grants it and `implicitDeny`
+  otherwise, for the resource `*`, so explicit denies are not modeled. A role
+  the server holds without a grant is denied everything, and an unknown
+  principal fails with `NoSuchEntity`. Action names with wildcards fail with
+  `InvalidInput`, and resources, conditions and extra policies are rejected
+  as unsupported. Results page 100 to a response unless `MaxItems` says
+  otherwise, with `IsTruncated` and a `Marker`.
+- A fault rule's `Resource` is the role name, or the `PolicySourceArn` for
+  `SimulatePrincipalPolicy`.
+
+For AWS STS:
+
+- `GetCallerIdentity` answers for the access key that signed the request:
+  `WithAccessKey` gives one key an identity, and `WithCaller` sets every
+  other key's. Signatures are not checked and no key is refused; a fault with
+  the reason `InvalidClientTokenId` and status 403, whose `Resource` names the
+  access key, stands in for a key STS refuses. Other actions, `AssumeRole`
+  among them, answer 404.
 
 For Cloud Storage:
 

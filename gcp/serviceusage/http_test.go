@@ -101,3 +101,13 @@ func TestSeedingRefusesUnknownNames(t *testing.T) {
 		t.Errorf("EnabledServices of an unknown project = %v", got)
 	}
 }
+
+func TestFilestoreIsInTheCatalog(t *testing.T) {
+	s := serviceusage.New(serviceusage.WithProject("p", 123))
+	if err := s.EnableService("p", "file.googleapis.com"); err != nil {
+		t.Fatal(err)
+	}
+	if svc, ok := s.LookupService("p", "file.googleapis.com"); !ok || svc.State != "ENABLED" || svc.Config.Title != "Cloud Filestore API" {
+		t.Errorf("LookupService = %+v, %v", svc, ok)
+	}
+}
