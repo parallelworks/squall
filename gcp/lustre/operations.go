@@ -29,6 +29,9 @@ type operation struct {
 	wait   int
 	// complete is nil once the operation is done.
 	complete func() *Instance
+	// unseen is the instance a create keeps out of sight for hide more reads, or until Settle when hide is negative.
+	unseen *instance
+	hide   int
 }
 
 type operationJSON struct {
@@ -81,8 +84,9 @@ func (op *operation) wire(intEnums bool) operationJSON {
 	return out
 }
 
-// startOperation fails at once on failure, and otherwise runs complete now or after [WithSettleAfter] reads.
-func (s *Server) startOperation(parent, requestKey, verb, target string, failure *apiError, complete func() *Instance) *operation {
+// startOperation fails at once on failure, and otherwise runs complete now or after [WithSettleAfter] reads, which
+// follow the [WithVisibleAfter] reads that keep unseen out of sight.
+func (s *Server) startOperation(parent, requestKey, verb, target string, unseen *instance, failure *apiError, complete func() *Instance) *operation {
 	now := s.now().UTC()
 	id := s.newID()
 	op := &operation{
@@ -98,11 +102,14 @@ func (s *Server) startOperation(parent, requestKey, verb, target string, failure
 	case failure != nil:
 		op.err = failure
 		s.done(op)
-	case s.settleAfter == 0:
+	case s.settleAfter == 0 && unseen == nil:
 		op.result = complete()
 		s.done(op)
 	default:
 		op.complete, op.wait = complete, max(s.settleAfter, 0)
+		if unseen != nil {
+			op.unseen, op.hide = unseen, s.visibleAfter
+		}
 		s.pending[op] = struct{}{}
 	}
 	return op
@@ -146,12 +153,25 @@ func (s *Server) finish(op *operation) {
 	complete := op.complete
 	op.complete = nil
 	delete(s.pending, op)
+	s.reveal(op)
 	op.result = complete()
 	s.done(op)
 }
 
+// observe counts a read of op's instance or of op: first toward showing an unseen instance, then toward finishing op.
 func (s *Server) observe(op *operation) {
-	if op == nil || op.complete == nil || s.settleAfter < 0 {
+	if op == nil || op.complete == nil {
+		return
+	}
+	if op.unseen != nil {
+		if op.hide > 0 {
+			if op.hide--; op.hide == 0 {
+				s.reveal(op)
+			}
+		}
+		return
+	}
+	if s.settleAfter < 0 {
 		return
 	}
 	if op.wait == 0 {
@@ -159,6 +179,12 @@ func (s *Server) observe(op *operation) {
 		return
 	}
 	op.wait--
+}
+
+func (s *Server) reveal(op *operation) {
+	if op.unseen != nil {
+		op.unseen.hidden, op.unseen = false, nil
+	}
 }
 
 // Settle finishes every change in progress.

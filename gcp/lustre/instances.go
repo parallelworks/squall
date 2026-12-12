@@ -111,6 +111,8 @@ func (in *Instance) wireMap(intEnums bool) map[string]any {
 type instance struct {
 	Instance
 	op *operation
+	// hidden is true while [WithVisibleAfter] keeps the instance from gets and lists.
+	hidden bool
 }
 
 type instanceInput struct {
@@ -258,10 +260,14 @@ func (in *instanceInput) check() *apiError {
 
 func instancePath(parent, id string) string { return parent + "/instances/" + id }
 
-// lookup counts as a read of the change in progress, which may finish it.
+// lookup counts as a read of the change in progress, which may finish it; a hidden instance answers as if absent.
 func (s *Server) lookup(name string) (*instance, *apiError) {
 	if inst, ok := s.instances[name]; ok {
+		hidden := inst.hidden
 		s.observe(inst.op)
+		if hidden {
+			return nil, notFound(name)
+		}
 	}
 	inst, ok := s.instances[name]
 	if !ok {
@@ -272,11 +278,11 @@ func (s *Server) lookup(name string) (*instance, *apiError) {
 
 // current finishes a change in progress first, as a new change on the instance does.
 func (s *Server) current(name string) (*instance, *apiError) {
-	if inst, ok := s.instances[name]; ok {
+	if inst, ok := s.instances[name]; ok && !inst.hidden {
 		s.finish(inst.op)
 	}
 	inst, ok := s.instances[name]
-	if !ok {
+	if !ok || inst.hidden {
 		return nil, notFound(name)
 	}
 	return inst, nil
@@ -290,7 +296,11 @@ func (s *Server) change(inst *instance, parent, requestKey, verb, state string, 
 		}
 		return apply()
 	}
-	op = s.startOperation(parent, requestKey, verb, inst.Name, opFault, complete)
+	var unseen *instance
+	if inst.hidden {
+		unseen = inst
+	}
+	op = s.startOperation(parent, requestKey, verb, inst.Name, unseen, opFault, complete)
 	if !op.done {
 		inst.op, inst.State = op, state
 	}
@@ -358,8 +368,9 @@ func (s *Server) createInstance(c *call, opFault *apiError) (any, *apiError) {
 		inst.Labels = nil
 	}
 	if opFault != nil {
-		return s.startOperation(parent, key, "create", name, opFault, nil).wire(c.intEnums), nil
+		return s.startOperation(parent, key, "create", name, nil, opFault, nil).wire(c.intEnums), nil
 	}
+	inst.hidden = s.visibleAfter != 0
 	s.instances[name] = inst
 	op := s.change(inst, parent, key, "create", StateCreating, nil, func() *Instance {
 		s.activate(&inst.Instance)
@@ -422,7 +433,7 @@ func (s *Server) listInstances(c *call, _ *apiError) (any, *apiError) {
 	}
 	var matched []*instance
 	for _, name := range names {
-		if inst := s.instances[name]; strings.HasPrefix(name, prefix) && filter.matches(&inst.Instance) {
+		if inst := s.instances[name]; !inst.hidden && strings.HasPrefix(name, prefix) && filter.matches(&inst.Instance) {
 			matched = append(matched, inst)
 		}
 	}

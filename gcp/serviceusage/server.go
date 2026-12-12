@@ -53,7 +53,9 @@
 // "serviceusage.services.enable". A call's resource is its path below /v1/
 // without its verb, such as "projects/my-project/services/bigquery.googleapis.com",
 // or the operation's name. [fault.FailOperation] ends an enable or disable's
-// operation in an error without the change taking effect.
+// operation in an error without the change taking effect, with the
+// google.rpc.Code [fault.Fault.WithRPCCode] chooses or the one its status
+// maps to.
 //
 // [WithPolicy] grants the caller a set of IAM permissions and refuses a call
 // that needs one it lacks with 403 PERMISSION_DENIED, before any fault:
