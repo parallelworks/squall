@@ -126,7 +126,22 @@ if unused := policy.Unused(); len(unused) > 0 {
 
 Each stand-in follows the real API's requests, response shapes and error codes for the
 methods it covers, and is tested through the official Go client library. Where
-it simplifies, the package documentation says so. For Compute Engine:
+it simplifies, the package documentation says so.
+
+A lost response breaks the connection before the response header is complete,
+whatever the method, so the client gets an error even when it reads only the
+status, as it would from a connection lost after the server applied the call.
+Over HTTP/1.1 the client reads an unexpected EOF, which client libraries treat
+as a network error and may retry, and over HTTP/2 the stream is reset.
+Middleware that wraps a stand-in's `ResponseWriter` must let
+`http.ResponseController` reach the connection with an `Unwrap` method;
+otherwise the connection closes with nothing written, and the client may
+silently retry an idempotent call on a reused connection, applying it twice.
+Served in-process, through `ServeHTTP` with an `httptest.ResponseRecorder`, a
+stand-in panics with `http.ErrAbortHandler` instead; an in-process transport
+recovers it and returns a transport error.
+
+For Compute Engine:
 
 - Changes to instances, disks, snapshots and addresses finish before the call
   that makes them returns, so the SDK's `Operation.Wait` returns at once.
@@ -584,8 +599,7 @@ For Amazon S3:
   included. `SetRetention` and `SetLegalHold` lock a version directly. Event
   holds are not supported.
 - A fault rule's `Resource` is the bucket name, or `bucket/key` for an object
-  call. A lost `HeadBucket` breaks off inside its status line, since a sent
-  header would read as an answer.
+  call.
 - `DeleteObjects` answers in one response, so a rule with no `Resource` fails
   or loses it whole. A rule for `s3.DeleteObjects` itself, not `s3.*`, whose
   `Resource` names one key, as `bucket/key`, or one version, as

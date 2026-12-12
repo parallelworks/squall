@@ -1275,11 +1275,17 @@
 // the policy does not check them. Actions are not
 // checked against the scope they act on: a grant covers every subscription.
 //
-// A lost response aborts the handler with [http.ErrAbortHandler] after
-// sending the response header, so the [http.Server] serving it closes the
-// connection. Calling ServeHTTP directly propagates that panic. A HEAD's
-// header is its whole answer, so a lost one instead ends the connection
-// inside its status line.
+// A lost response breaks the connection before the response header is
+// complete, whatever the method, so the client gets an error rather than an
+// answer even if it ignores the body. Over HTTP/2 it resets the stream.
+// Middleware that wraps the ResponseWriter must let [http.ResponseController]
+// reach the connection with an Unwrap method; otherwise the connection closes
+// with nothing written, and the client may silently retry an idempotent call
+// on a reused connection, applying it twice. Given a ResponseWriter with no
+// connection to break, such as the [net/http/httptest.ResponseRecorder] an
+// in-process transport uses, ServeHTTP panics with [http.ErrAbortHandler]
+// after the call took effect; the transport should recover it and return a
+// transport error.
 package arm
 
 import (
