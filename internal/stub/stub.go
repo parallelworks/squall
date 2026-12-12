@@ -9,6 +9,13 @@ import (
 	"github.com/parallelworks/squall/fault"
 )
 
+// maxDrain and rstAvoidanceDelay are net/http's own limits for discarding a
+// request body a handler left unread.
+const (
+	maxDrain          = 256 << 10
+	rstAvoidanceDelay = 500 * time.Millisecond
+)
+
 // Serve runs one call under f. It waits out f's delay, and then either
 // rejects the call with fail or runs it. run applies the call and returns how
 // to answer it, and whether it succeeded; a lost response or a failure after
@@ -42,13 +49,18 @@ func Serve(w http.ResponseWriter, r *http.Request, f fault.Fault, reject bool, _
 // loseResponse breaks off inside the header, which a client reads as an
 // unexpected EOF. A whole header would read as an answer to a client that
 // ignores the body, and with nothing on the wire the client's transport would
-// silently retry an idempotent request on a reused connection. The request
-// body is drained first so the client is not cut off while still sending it.
-// Where the connection can't be taken over, as over HTTP/2, aborting before
-// the header resets the stream instead.
+// silently retry an idempotent request on a reused connection. Up to maxDrain
+// of the request body is read first, so the client is not cut off while still
+// sending it. Past that, as net/http does, the connection is half-closed and
+// held for rstAvoidanceDelay: closing it over unread data resets it, and the
+// reset can discard the status line before the client reads it. Where the
+// connection can't be taken over, as over HTTP/2, aborting before the header
+// resets the stream instead.
 func loseResponse(w http.ResponseWriter, r *http.Request) {
+	drained := true
 	if r.Body != nil {
-		_, _ = io.Copy(io.Discard, r.Body)
+		n, _ := io.Copy(io.Discard, io.LimitReader(r.Body, maxDrain+1))
+		drained = n <= maxDrain
 	}
 	conn, buf, err := http.NewResponseController(w).Hijack()
 	if err != nil {
@@ -57,4 +69,7 @@ func loseResponse(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close()
 	_, _ = buf.WriteString("HTTP/1.1 200 OK\r\n")
 	_ = buf.Flush()
+	if c, ok := conn.(interface{ CloseWrite() error }); ok && !drained && c.CloseWrite() == nil {
+		time.Sleep(rstAvoidanceDelay)
+	}
 }
