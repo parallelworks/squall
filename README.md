@@ -317,6 +317,8 @@ For Amazon EC2:
   `Encrypted=false`, and a `KmsKeyId` without `Encrypted=true`, are accepted,
   though the API reference allows neither.
 - `ModifyInstanceAttribute` changes the instance type of a stopped instance,
+  to a type whose network cards and EFA support take the instance's
+  interfaces (failing with the codes a launch would; inferred),
   or, with `BlockDeviceMapping`, the `DeleteOnTermination` of volumes
   attached to the instance in any state, `true` when a mapping leaves it
   out; `DescribeVolumes`, `DescribeInstances` and termination follow the new
@@ -339,7 +341,10 @@ For Amazon EC2:
   interfaces than a card takes with `AttachmentLimitExceeded`, and EFA on a
   type without it, or more EFA interfaces than it takes, with
   `InvalidParameterCombination` (inferred: EC2 documents the limits, not the
-  codes). A built-in type has one card and no EFA. AMD SEV-SNP is not checked
+  codes). A built-in type has one card and no EFA. An address an interface
+  asks for must be IPv4, usable in its subnet, free and asked for once in the
+  launch; the interfaces that ask for none take the next free addresses
+  around those, and a launch that fails changes nothing. AMD SEV-SNP is not checked
   against the instance type. CPU options take up to the type's default cores
   and threads per core, which `DescribeInstanceTypes` reports, and any core
   count from 1 up, where EC2 accepts only the counts it lists for each type.
@@ -395,8 +400,10 @@ For Amazon EC2:
   with `InvalidPermission.Duplicate` and revoking a missing rule with
   `InvalidPermission.NotFound`, as in a nondefault VPC. Prefix lists, the
   flat `CidrIp` parameters and rule tags are not supported. Group names stand
-  in for IDs in a region's default VPC (above); otherwise only in
-  `DescribeSecurityGroups`, where they match groups of that name in any VPC.
+  in for IDs in a region's default VPC (above), where a name and an ID
+  together fail with `InvalidParameterCombination`, since EC2 takes either;
+  otherwise only in `DescribeSecurityGroups`, where they match groups of that
+  name in any VPC, and elsewhere a name fails with `VPCIdNotSpecified`.
 - Deletes fail with `DependencyViolation` while something depends on the
   resource, as in EC2: a VPC with subnets, an attached internet gateway,
   extra route tables or security groups other than its default one; a

@@ -111,9 +111,15 @@
 //     more EFA interfaces than it takes, with InvalidParameterCombination.
 //     [InstanceType.NetworkCards] and [InstanceType.EFASupported] set these;
 //     a built-in type has one card and no EFA. A launch with several
-//     interfaces cannot ask for a public IP address, as in EC2.
+//     interfaces cannot ask for a public IP address, as in EC2. An address
+//     an interface asks for must be IPv4, usable in its subnet, free, and
+//     asked for once in the launch (else InvalidParameterValue or
+//     InvalidIPAddress.InUse); the interfaces that ask for none take the
+//     next free addresses around those. A launch that fails changes nothing.
 //   - ModifyInstanceAttribute changes one attribute per call: the instance
-//     type, only while the instance is stopped, or the DeleteOnTermination
+//     type, only while the instance is stopped and only to a type whose
+//     network cards and EFA support take the instance's interfaces (failing
+//     with the codes a launch would), or the DeleteOnTermination
 //     of volumes attached to it, in any state, which defaults to true when a
 //     mapping leaves it out. A mapping's device must have a volume of the
 //     instance attached, and its VolumeId, if set, must be that volume;
@@ -272,10 +278,12 @@
 //     a GroupId in DescribeSecurityGroups, AuthorizeSecurityGroupIngress,
 //     RevokeSecurityGroupIngress and DeleteSecurityGroup, and as a
 //     SecurityGroup in RunInstances, matching only groups in the default VPC
-//     (else InvalidGroup.NotFound). With no default VPC, a GroupName stands
-//     in only in DescribeSecurityGroups, where it matches groups of that name
-//     in any VPC; CreateSecurityGroup without a VpcId and other calls with a
-//     GroupName fail with VPCIdNotSpecified.
+//     (else InvalidGroup.NotFound). EC2 takes either the name or the ID
+//     there, and both fail with InvalidParameterCombination. With no default
+//     VPC, a GroupName stands in only in DescribeSecurityGroups, where it
+//     matches groups of that name in any VPC; CreateSecurityGroup without a
+//     VpcId and other calls with a GroupName, with a GroupId or without, fail
+//     with VPCIdNotSpecified.
 //   - A region has the zones [WithAvailabilityZones] sets, or by default the
 //     region with "a", "b" and "c" appended. Zone IDs are numbered in that
 //     order, such as use1-az1. CreateSubnet without a zone uses the first.
