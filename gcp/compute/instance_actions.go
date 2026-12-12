@@ -78,6 +78,10 @@ func (s *Server) deleteInstance(r *http.Request, opFault *apiError) (any, *apiEr
 	if err != nil {
 		return nil, err
 	}
+	skip, err := skipsGracefulShutdown(r)
+	if err != nil {
+		return nil, err
+	}
 	zone := scopeOf(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -95,10 +99,69 @@ func (s *Server) deleteInstance(r *http.Request, opFault *apiError) (any, *apiEr
 	if opFault != nil {
 		return encoded(s.startOperation(r, reqID, "delete", path, inst.ID, opFault, nil)), nil
 	}
-	inst.Status = statusStopping
+	s.shutDown(inst, targetDeleted, skip)
 	op := s.startOperation(r, reqID, "delete", path, inst.ID, nil, func() { s.removeInstance(zone, inst) })
 	track(op, []*Instance{inst}, nil, false)
+	if op.complete != nil {
+		op.progress = func() { s.endGracePeriod(inst) }
+	}
 	return encoded(op), nil
+}
+
+// skipsGracefulShutdown reads a stop's or delete's noGracefulShutdown parameter.
+func skipsGracefulShutdown(r *http.Request) (bool, *apiError) {
+	v := r.URL.Query().Get("noGracefulShutdown")
+	if v == "" {
+		return false, nil
+	}
+	skip, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, invalid("Invalid value for field 'noGracefulShutdown': '%s'. Must be a boolean.", v)
+	}
+	return skip, nil
+}
+
+// shutDown begins the stop or delete of inst whose end is target: STOPPING,
+// or PENDING_STOP for a running instance with graceful shutdown enabled,
+// unless the call skips it. The caller holds s.mu.
+func (s *Server) shutDown(inst *Instance, target string, skip bool) {
+	gs := inst.Scheduling.GracefulShutdown
+	if skip || gs == nil || !gs.Enabled || inst.Status != statusRunning {
+		inst.Status = statusStopping
+		return
+	}
+	s.pendStop(inst, target)
+}
+
+// pendStop puts inst in PENDING_STOP for a stop or delete whose end is target.
+// The caller holds s.mu.
+func (s *Server) pendStop(inst *Instance, target string) {
+	period := Duration{Seconds: defaultGracePeriod}
+	if d := inst.Scheduling.GracefulShutdown.MaxDuration; d != nil {
+		period = *d
+	}
+	inst.Status = statusPendingStop
+	inst.ResourceStatus = &ResourceStatus{ShutdownDetails: &ShutdownDetails{
+		MaxDuration: &period, RequestTimestamp: timestamp(s.now()), StopState: statusPendingStop, TargetState: target,
+	}}
+}
+
+// endGracePeriod moves inst on from PENDING_STOP to STOPPING, as when its
+// graceful shutdown ends. The caller holds s.mu.
+func (s *Server) endGracePeriod(inst *Instance) {
+	if inst.Status != statusPendingStop {
+		return
+	}
+	inst.Status = statusStopping
+	sd := inst.ResourceStatus.ShutdownDetails
+	sd.MaxDuration, sd.RequestTimestamp, sd.StopState = nil, timestamp(s.now()), statusStopping
+}
+
+// halt ends the stop of inst: it is TERMINATED, without its ephemeral
+// external addresses. The caller holds s.mu.
+func (s *Server) halt(inst *Instance) {
+	inst.Status, inst.ResourceStatus, inst.LastStopTimestamp, inst.op = statusTerminated, nil, timestamp(s.now()), nil
+	s.releaseIPs(inst, false)
 }
 
 // removeInstance deletes inst, the disks it auto-deletes, and its hold on
@@ -120,12 +183,13 @@ func (s *Server) removeInstance(zone string, inst *Instance) {
 }
 
 // change is a validated change to an instance: now applies what takes effect
-// at once, and later, when not nil, what takes effect when its operation
+// at once, progress, when not nil, what its operation's last read in progress
+// shows, and later, when not nil, what takes effect when its operation
 // finishes. A change with fail set takes no effect: the API accepts the call
 // and its operation ends in that error.
 type change struct {
-	now, later func()
-	fail       *apiError
+	now, progress, later func()
+	fail                 *apiError
 }
 
 // instanceVerb handles a POST to an instance's custom method, such as stop.
@@ -149,6 +213,12 @@ func (s *Server) instanceVerb(verb string) handler {
 		if err != nil {
 			return nil, err
 		}
+		var skip bool
+		if verb == "stop" {
+			if skip, err = skipsGracefulShutdown(r); err != nil {
+				return nil, err
+			}
+		}
 		zone, region := scopeOf(r), s.regionOfZone(r)
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -159,14 +229,19 @@ func (s *Server) instanceVerb(verb string) handler {
 		if err != nil {
 			return nil, err
 		}
+		path := instancePath(zone, inst.Name)
+		// Compute Engine refuses to restart or suspend an instance during its
+		// graceful shutdown, where other changes wait for the one in progress.
+		if inst.Status == statusPendingStop && (verb == "start" || verb == "suspend" || verb == "resume") {
+			return encoded(s.startOperation(r, reqID, verb, path, inst.ID, cmp.Or(opFault, notReady(path)), nil)), nil
+		}
 		if inst, err = s.settled(r, inst); err != nil {
 			return nil, err
 		}
-		path := instancePath(zone, inst.Name)
 		var c change
 		switch verb {
 		case "stop":
-			c = s.stopInstance(inst)
+			c = s.stopInstance(inst, skip)
 		case "start":
 			c = s.startInstance(inst)
 		case "suspend":
@@ -195,21 +270,22 @@ func (s *Server) instanceVerb(verb string) handler {
 		}
 		op := s.startOperation(r, reqID, verb, path, inst.ID, nil, c.later)
 		track(op, []*Instance{inst}, nil, false)
+		if op.complete != nil {
+			op.progress = c.progress
+		}
 		return encoded(op), nil
 	}
 }
 
 // stopInstance stops inst, unless it is already stopped. The caller holds s.mu.
-func (s *Server) stopInstance(inst *Instance) change {
+func (s *Server) stopInstance(inst *Instance, skipGraceful bool) change {
 	if inst.Status == statusTerminated {
 		return change{}
 	}
 	return change{
-		now: func() { inst.Status = statusStopping },
-		later: func() {
-			inst.Status, inst.LastStopTimestamp, inst.op = statusTerminated, timestamp(s.now()), nil
-			s.releaseIPs(inst, false)
-		},
+		now:      func() { s.shutDown(inst, targetStopped, skipGraceful) },
+		progress: func() { s.endGracePeriod(inst) },
+		later:    func() { s.halt(inst) },
 	}
 }
 
@@ -378,4 +454,68 @@ func (s *Server) LookupInstance(project, zone, name string) (Instance, bool) {
 		return Instance{}, false
 	}
 	return jsonClone(inst), true
+}
+
+// PutInstance stores inst in project and zone as if it had been inserted,
+// and returns it as stored. It fills in what an insert does and fails as an
+// insert would, for a name already taken too. Its status is RUNNING, or one
+// another caller's change left it in, which stays until [Server.Settle] or a
+// change to the instance finishes that change:
+//
+//   - PENDING_STOP, for an instance with graceful shutdown enabled that is
+//     being stopped, or deleted if its ResourceStatus.ShutdownDetails has
+//     TargetState DELETED. It ends TERMINATED, or deleted.
+//   - DEPROVISIONING, which Compute Engine reports for an instance that is
+//     halted while its network, quota, IP and disks are torn down, but in no
+//     transition it documents, so no call here leads to it. It ends
+//     TERMINATED.
+func (s *Server) PutInstance(project, zone string, inst Instance) (Instance, error) {
+	status := cmp.Or(inst.Status, statusRunning)
+	if !slices.Contains([]string{statusRunning, statusPendingStop, statusDeprovisioning}, status) {
+		return Instance{}, invalid("Invalid value for field 'resource.status': '%s'. Must be RUNNING, PENDING_STOP or DEPROVISIONING.", inst.Status)
+	}
+	target := targetStopped
+	if rs := inst.ResourceStatus; rs != nil && rs.ShutdownDetails != nil {
+		target = cmp.Or(rs.ShutdownDetails.TargetState, targetStopped)
+	}
+	if target != targetStopped && target != targetDeleted || target == targetDeleted && status != statusPendingStop {
+		return Instance{}, invalid("Invalid value for field 'resource.resourceStatus.shutdownDetails.targetState': '%s'. Must be STOPPED, or DELETED for a PENDING_STOP instance.", target)
+	}
+	if gs := inst.Scheduling.GracefulShutdown; status == statusPendingStop && (gs == nil || !gs.Enabled) {
+		return Instance{}, invalid("Invalid value for field 'resource.status': 'PENDING_STOP'. Only an instance with scheduling.gracefulShutdown enabled shuts down gracefully.")
+	}
+	regionName, ok := s.zoneRegion[zone]
+	if !ok {
+		return Instance{}, invalid("Invalid value for field 'zone': '%s'. Unknown zone.", zone)
+	}
+	scope, region := "projects/"+project+"/zones/"+zone, "projects/"+project+"/regions/"+regionName
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := lookupIn(s.instances, scope, inst.Name); ok {
+		return Instance{}, alreadyExists(instancePath(scope, inst.Name))
+	}
+	stored, disks, claims, err := s.newInstance(scope, region, inst.Name, "resource", inst, false)
+	if err != nil {
+		return Instance{}, err
+	}
+	for _, d := range disks {
+		if _, ok := lookupIn(s.disks, scope, d.Name); ok {
+			return Instance{}, alreadyExists(diskPath(scope, d.Name))
+		}
+	}
+	s.storeInstance(scope, region, stored, disks, claims)
+	s.provisioned([]*Instance{stored}, disks)()
+	switch status {
+	case statusDeprovisioning:
+		stored.Status = statusDeprovisioning
+		stored.op = s.untilSettle(func() { s.halt(stored) })
+	case statusPendingStop:
+		s.pendStop(stored, target)
+		end := func() { s.halt(stored) }
+		if target == targetDeleted {
+			end = func() { s.removeInstance(scope, stored) }
+		}
+		stored.op = s.untilSettle(end)
+	}
+	return jsonClone(stored), nil
 }
