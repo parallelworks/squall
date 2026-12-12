@@ -535,6 +535,8 @@ func (s *Server) checkUnused(res *resource) *apiError {
 		return s.lbInUse(res)
 	case netappAccountKind, poolKind, galleryKind, galleryImageKind:
 		return s.nestedInUse(res)
+	case galleryVersionKind:
+		return s.versionDeletionBlocked(res)
 	case backupVaultKind, backupPolicyKind, snapshotPolicyKind, volumeGroupKind:
 		return s.netappChildInUse(res)
 	case diskKind:

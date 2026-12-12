@@ -12,13 +12,16 @@
 // It covers:
 //
 //   - resource groups: get, check existence, create or update, list (with
-//     tag filters), list the resources in one (with tag filters) and delete,
-//     which deletes everything in the group that nothing outside it uses;
+//     tag filters), list the resources in one (with tag filters), delete,
+//     which deletes everything in the group that nothing outside it uses, and
+//     validate and move resources from one group to another;
+//   - Microsoft.Resources tags: the tags at a group's or resource's scope
+//     (get);
 //   - Microsoft.Network: virtual networks, NAT gateways, load balancers,
 //     network security groups, network interfaces, public IP addresses and
 //     private endpoints (create or update, update tags, get, delete and list
-//     in a subscription; virtual networks, NAT gateways and load balancers
-//     also list in a group), subnets (create or update, get, list
+//     in a subscription; virtual networks, NAT gateways, load balancers and
+//     private endpoints also list in a group), subnets (create or update, get, list
 //     and delete), and the IP configurations and public IP addresses of scale
 //     set VMs (get);
 //   - Microsoft.Network private DNS: zones and virtual network links in the
@@ -33,6 +36,9 @@
 //     or update, update, get, list in a group, delete and delete instances,
 //     and their VMs (list, get);
 //   - Microsoft.Compute resource SKUs: list, as [WithResourceSKUs] sets them;
+//   - Microsoft.Compute Marketplace VM images: a location's publishers, a
+//     publisher's offers, an offer's SKUs and a SKU's versions (list), and a
+//     version (get), as [Server.PutImage] sets them;
 //   - Microsoft.Compute managed disks and snapshots: create or update, get,
 //     list in a group and delete, and a snapshot's access (grant and revoke);
 //   - Microsoft.Compute galleries, their image definitions and image
@@ -77,7 +83,8 @@
 //   - Microsoft.MachineLearningServices: workspaces (create or update, get and
 //     delete);
 //   - Microsoft.Authorization: role assignments at a resource group's scope
-//     (create and delete);
+//     (create and delete), and the caller's effective permissions at a
+//     subscription's, group's or resource's scope (list);
 //   - Microsoft.Resources resource providers: a subscription's registration
 //     of a namespace (get and register);
 //   - Microsoft.CostManagement: exports at a subscription's scope (create or
@@ -137,8 +144,21 @@
 //     provisioningState. Other filters, such as on name, location or
 //     resourceType, or with substringof or startswith, and changedTime fail
 //     with 400.
-//   - Listing groups or a group's resources with $top returns at most that
-//     many, with no nextLink; Azure may page them instead.
+//   - Lists answer every item on one page unless [WithPageSize] sets a page
+//     size: then they answer that many at a time, with a nextLink to the rest,
+//     as Azure pages them, where Azure chooses its own page size. A nextLink
+//     repeats the call's parameters and adds a $skiptoken, which is opaque,
+//     except that a storage account's containers, shares and queues take
+//     $maxpagesize, as Azure does, and page with $skipToken=/{account}/{name}
+//     as Azure's examples show. A $maxpagesize that is not a positive number
+//     fails with 400 InvalidQueryParameterValue, which is inferred. Listing
+//     groups or a group's resources with $top returns at most that many, with
+//     no nextLink; Azure may page them instead. A list's skip token is a
+//     position, so a list survives creates and deletes between pages, where
+//     Azure's tokens may not. Tables page at [WithPageSize] but take no
+//     $maxpagesize, which their API does not define. VM extensions, Cost
+//     Management exports and Marketplace images answer one page, as their
+//     clients do not page.
 //   - A fault that fails an operation leaves no trace of the call, where
 //     Azure may leave the resource Failed; [Server.FailProvisioning] sets up
 //     a resource in that state.
@@ -413,9 +433,26 @@
 //     securityProfile and restore fail with 400, as the server rejects input it
 //     does not model. It answers 200 with an Azure-AsyncOperation URL under
 //     capsOperations while in progress, the version showing Updating, as a
-//     PUT does. safetyProfile.blockDeletionBeforeEndOfLife is recorded: a
-//     blocked version can still be deleted, where Azure refuses it before its
-//     end-of-life date.
+//     PUT does. While safetyProfile.blockDeletionBeforeEndOfLife is true,
+//     deleting the version, or its group, fails with 409 OperationNotAllowed
+//     until its publishingProfile.endOfLifeDate has passed, as the API
+//     describes the block; that a version with no end-of-life date stays
+//     blocked, the code and the message are inferred, and its group's delete
+//     fails with ResourceGroupDeletionBlocked naming it. A version that leaves
+//     the property out is not blocked, whatever the api-version, where newer
+//     API versions may make it true by default.
+//   - [WithPolicyModify] stands for Azure Policy assignments with the modify
+//     effect: before the call is handled, each PUT or PATCH of the assignment's
+//     resource type has the field set to the assignment's value, as Microsoft
+//     documents modify applying to the request at create or update time, so
+//     the write succeeds and reads show the forced value. As Microsoft
+//     documents, a field whose parent object the request leaves out is not
+//     set, so a PATCH of tags alone leaves properties as they are; a tag is
+//     set whatever the request holds. Conditions, conflict effects, aliases'
+//     Modifiable checks, remediation of existing resources and the append and
+//     deny effects are not modeled. It is tested on gallery image versions'
+//     safetyProfile.blockDeletionBeforeEndOfLife and public IP addresses'
+//     tags.
 //   - A scale set's VMs are numbered from 0 and never reuse a number. Raising
 //     sku.capacity creates VMs, each with the network interfaces and public
 //     IP addresses its profile describes; lowering it deletes the newest,
@@ -469,9 +506,9 @@
 //     exists, which is inferred; a missing one answers 404 QueueNotFound or
 //     TableNotFound, the data plane's codes, inferred for ARM. Listing
 //     containers takes $include=deleted and a $filter that is a name prefix,
-//     and returns every container or share on one page; containers and
-//     shares ignore the other parameters, such as $maxpagesize, and queues
-//     and tables refuse $filter and $expand.
+//     and containers, shares and queues take $maxpagesize, paging as
+//     [WithPageSize] describes; containers and shares ignore the other
+//     parameters, and queues and tables refuse $filter and $expand.
 //   - Deleting a blob container through ARM or the Blob service, while the
 //     blob service's containerDeleteRetentionPolicy is enabled, keeps it with
 //     its blobs as deleted for that many days (7 when days is not set, which
@@ -710,13 +747,97 @@
 //     Markers are positions, so a listing survives deletes between pages.
 //     List Containers takes prefix, maxresults, marker and include values
 //     deleted, metadata and system.
-//   - A private endpoint takes one private link service connection, whose
-//     target is recorded, not checked. A new one gets a network interface
-//     with an address in its subnet, named customNetworkInterfaceName or
-//     {endpoint}.nic.{guid}, without the endpoint's tags, as Azure makes it;
-//     deleting the endpoint deletes it. The interface can be deleted on its
-//     own, which Azure refuses. An automatic connection
+//   - A private endpoint takes one private link service connection, to a
+//     resource the server holds, or the write fails with 400
+//     InvalidResourceReference, the code ARM answers for a reference that does
+//     not resolve, inferred here. The target must be of a type that offers
+//     Private Link among those the server holds (storage accounts, Cognitive
+//     Services accounts, search services, key vaults and Machine Learning
+//     workspaces), or the write fails with 400 InvalidPrivateLinkServiceIdType,
+//     the code Azure answers, naming those types; and the connection must
+//     name one group ID the type offers, such as file for a storage account,
+//     or it fails with 400 PrivateEndpointBadRequest, whose message is
+//     inferred. Group IDs match without regard to case. An update that keeps
+//     the connection is not checked again, so an endpoint whose target is gone
+//     can still be updated; its connection then shows Disconnected, whose
+//     description is inferred. A new endpoint gets a network interface with
+//     an address in its subnet, named customNetworkInterfaceName or
+//     {endpoint}.nic.{guid}, without the endpoint's tags, as Azure makes it.
+//     The interface shows the endpoint as its privateEndpoint and takes tag
+//     updates, but deleting it alone fails with 400 NicInUse naming the
+//     endpoint, a VM cannot attach it (NicInUse), and a PUT of it fails with
+//     400 as not supported; the code for its delete is inferred from how
+//     Azure refuses to delete an interface a VM uses. Deleting the endpoint,
+//     or its group, deletes the interface. An automatic connection
 //     (privateLinkServiceConnections) is Approved and a manual one Pending.
+//     Private DNS zone groups are not served (404), and customDnsConfigs is
+//     empty. [Server.PrivateEndpoints] reports each endpoint's interface,
+//     address, target and connection status.
+//   - Marketplace images are the ones [Server.PutImage] gives, none by
+//     default, each in one location. A get of a version, or a list under a
+//     publisher, offer or SKU, that the server does not hold fails with 404
+//     NotFound "Artifact: VMImage was not found.", as Azure answers; so does a
+//     get of the version latest, which Azure resolves in a VM's image
+//     reference, which is inferred. A location with no images lists no
+//     publishers, which is inferred. Names match without regard to case. A
+//     SKU's versions are ordered by version, comparing numeric parts as
+//     numbers, which is inferred; the list takes $top and an $orderby of name,
+//     name asc or name desc, so $top=1 with name desc names the newest, and
+//     fails with 400 on another $orderby, $filter or $expand. A version shows
+//     its plan, if it has one, osDiskImage (Linux and 30 GB unless set),
+//     hyperVGeneration (V1 unless set), architecture (x64 unless set), its
+//     features, imageDeprecationStatus Active and dataDiskImages, with IDs
+//     capitalized as Azure writes them; the defaults are inferred. Listing
+//     versions with properties, edge zones, Marketplace agreements, and
+//     checking a VM's image reference or plan against the images are not
+//     modeled.
+//   - Validating and making a move (validateMoveResources and moveResources)
+//     check the request at once, as ARM does: a target group that does not
+//     exist fails with 400 ResourceGroupNotFound, as Azure answers; a child
+//     resource with 400 ResourceNotTopLevel, the code Azure answers, whose
+//     message is inferred; a resource ID outside the source group, a target
+//     that is not a group ID, the source group itself or a type the server
+//     does not move fail with 400. The server moves managed disks, snapshots,
+//     public IP addresses and storage accounts. A move finishes at once with
+//     204, or with [WithSettleAfter] answers 202 with a Location URL under
+//     operationresults, as Azure does; validating changes nothing. Its
+//     operation fails with 409 ResourceMoveProviderValidationFailed, as Azure
+//     answers, whose details are MoveResourcesNotFound for resources that are
+//     not in the source group, Conflict for a name the target group holds
+//     (inferred), or MissingMoveDependentResources for each type whose
+//     dependents neither move with it nor are in the target group, naming
+//     their IDs, as Azure reports them. A resource's dependents are those it
+//     uses and those that use it, in turn: a disk's VM, a VM's interfaces and
+//     disks, an interface's VM, private endpoint, security group, public IP
+//     addresses, load balancers and virtual network, a public IP address's
+//     user, a virtual network's interfaces, NAT gateway and security groups;
+//     which resources Azure requires is inferred from Microsoft's move
+//     guidance. While a move runs it holds both groups: a write, delete,
+//     group delete or other move in either fails with 409 ResourcesBeingMoved
+//     and the message Azure answers. A moved resource keeps its properties
+//     and what it holds, such as a storage account's shares and containers,
+//     under its new ID, and references to it from the server's other
+//     resources, such as a private endpoint's connection, follow it, which is
+//     inferred: Microsoft warns that such references may need to be set
+//     again. A group of another subscription the server holds can be the
+//     target.
+//   - The caller's effective permissions (Microsoft.Authorization/permissions)
+//     answer the entries [WithPermissions] sets, one for each role assignment,
+//     or else one made from [WithPolicy]'s grants: the grants that cover a
+//     blob data action the server checks among its dataActions, and the
+//     others among its actions, so a grant of * is in both; without a policy,
+//     one entry whose actions and dataActions are *, as the server allows
+//     everything. notActions and notDataActions are empty unless set, and the
+//     2022-04-01 API's entries have no condition. The answer is the same at
+//     every scope; a group scope must be a group the server holds, and a
+//     resource scope's resource is not checked. A caller without
+//     Microsoft.Authorization/permissions/read fails with 403
+//     AuthorizationFailed. Azure documents no answer for a caller with no role
+//     assignment at the scope, so the server models none.
+//   - Tags at a group's or a located resource's scope
+//     (Microsoft.Resources/tags/default) answer its tags, or 404
+//     ResourceNotFound or ResourceGroupNotFound when it does not exist;
+//     writing them at a scope is not served.
 //   - A NetApp change in progress answers with an Azure-AsyncOperation URL
 //     under Microsoft.NetApp/locations/{location}/operationResults, whose
 //     status reads as the state the resource shows, such as Creating or
@@ -1075,7 +1196,19 @@
 // for workspaces. Getting a
 // resource provider needs Microsoft.Resources/subscriptions/providers/read and
 // registering one {namespace}/register/action, such as
-// Microsoft.CostManagementExports/register/action. Blob service calls need
+// Microsoft.CostManagementExports/register/action. Validating a move needs
+// Microsoft.Resources/subscriptions/resourceGroups/validateMoveResources/action
+// and making one
+// Microsoft.Resources/subscriptions/resourceGroups/moveResources/action on the
+// source group, and both need
+// Microsoft.Resources/subscriptions/resourceGroups/write on the target group as
+// a linked check, as Microsoft documents for a move; for a validation it is
+// inferred. Reading Marketplace images needs
+// Microsoft.Compute/locations/publishers/read for publishers, and
+// .../publishers/artifacttypes/offers/read, .../offers/skus/read and
+// .../offers/skus/versions/read for offers, SKUs and versions. Reading tags at
+// a scope needs Microsoft.Resources/tags/read, and listing effective
+// permissions Microsoft.Authorization/permissions/read. Blob service calls need
 // the data actions Microsoft lists for each operation, such as
 // Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read for
 // List Blobs (and blobs/tags/read with include=tags), blobs/add/action or
@@ -1164,6 +1297,8 @@ type Server struct {
 	pageSize int
 	// permissions are what a list of the caller's effective permissions answers, when set.
 	permissions []Permission
+	// modify are the Azure Policy modify assignments [WithPolicyModify] adds.
+	modify []PolicyModify
 	// images are the Marketplace images [Server.PutImage] gives, by location, publisher, offer, SKU and version.
 	images map[string]MarketplaceImage
 	// subnetChecks are the messages subnet checks fail with, by the subnet's ID's key.
@@ -1437,6 +1572,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.checkRegistration(rt, vals); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := s.applyModify(rt, r); err != nil {
 		writeError(w, err)
 		return
 	}
