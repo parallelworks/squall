@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/squall/access"
+	"github.com/parallelworks/squall/fault"
 )
 
 const (
@@ -290,7 +291,16 @@ func (s *Server) deleteObjects(c *call) (*reply, *apiError) {
 			out.Errors = append(out.Errors, deleteErrorXML{o.Key, o.VersionID, "AccessDenied", "Access Denied"})
 			continue
 		}
+		f, failed := s.keyFault(c.bucket, o)
+		if failed && f.Mode != fault.ModeFailAfter {
+			e := faultError(f)
+			out.Errors = append(out.Errors, deleteErrorXML{o.Key, o.VersionID, e.Code, e.Message})
+			continue
+		}
 		d, err := s.remove(b, o.Key, o.VersionID, bypassing(c), "s3.DeleteObjects")
+		if err == nil && failed {
+			err = faultError(f)
+		}
 		if err != nil {
 			out.Errors = append(out.Errors, deleteErrorXML{o.Key, o.VersionID, err.Code, err.Message})
 			continue
@@ -300,6 +310,18 @@ func (s *Server) deleteObjects(c *call) (*reply, *apiError) {
 		}
 	}
 	return &reply{body: out}, nil
+}
+
+// keyFault is the fault for one key of a DeleteObjects call, which a rule naming its version decides before one naming the key.
+func (s *Server) keyFault(bucket string, o objectIdentifierXML) (fault.Fault, bool) {
+	if s.faults == nil {
+		return fault.Fault{}, false
+	}
+	key := bucket + "/" + o.Key
+	if o.VersionID == "" {
+		return s.faults.DecideItem("s3.DeleteObjects", key)
+	}
+	return s.faults.DecideItem("s3.DeleteObjects", key+"?versionId="+o.VersionID, key)
 }
 
 type listVersionsXML struct {

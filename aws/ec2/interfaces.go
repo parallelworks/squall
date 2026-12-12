@@ -12,12 +12,15 @@ import (
 )
 
 const (
-	statusAvailable = "available"
-	statusInUse     = "in-use"
+	statusAvailable  = "available"
+	statusInUse      = "in-use"
+	statusAssociated = "associated"
 
 	minResults = 5
 	maxResults = 1000
 )
+
+var interfaceStatuses = []string{statusAvailable, statusAssociated, attachmentAttaching, statusInUse, attachmentDetaching}
 
 // NetworkInterface is an elastic network interface.
 type NetworkInterface struct {
@@ -30,7 +33,9 @@ type NetworkInterface struct {
 	VPCID            string
 	AvailabilityZone string
 	Description      string
-	// Status is "available", or "in-use" while the interface is attached.
+	// Status is "available", or while the interface is attached "attaching",
+	// "in-use" or "detaching". An interface the test sets up may also be
+	// "associated", which no call makes one.
 	Status           string
 	MACAddress       string
 	PrivateIPAddress string
@@ -41,8 +46,15 @@ type NetworkInterface struct {
 	InstanceID   string
 	// DeleteOnTermination is whether terminating the instance deletes the interface.
 	DeleteOnTermination bool
-	// InterfaceType is "interface", the default, or "efa".
+	// InterfaceType is "interface", the default, "efa" or "efa-only". An
+	// efa-only interface has no IP address.
 	InterfaceType string
+	// NetworkCardIndex and DeviceIndex are where the interface is attached
+	// to its instance.
+	NetworkCardIndex int
+	DeviceIndex      int
+
+	wait int
 }
 
 func (ni *NetworkInterface) clone() NetworkInterface {
@@ -50,6 +62,63 @@ func (ni *NetworkInterface) clone() NetworkInterface {
 	c.SecurityGroupIDs = slices.Clone(ni.SecurityGroupIDs)
 	c.Tags = maps.Clone(ni.Tags)
 	return c
+}
+
+func (ni *NetworkInterface) transitional() bool {
+	return ni.Status == attachmentAttaching || ni.Status == attachmentDetaching
+}
+
+// attachmentStatus is the status of ni's attachment, which follows the
+// interface's.
+func (ni *NetworkInterface) attachmentStatus() string {
+	if ni.transitional() {
+		return ni.Status
+	}
+	return attachmentAttached
+}
+
+// attach starts attaching ni to instanceID. It completes at once unless
+// WithSettleAfter holds it. The caller holds s.mu.
+func (s *Server) attach(ni *NetworkInterface, instanceID string) {
+	ni.InstanceID, ni.AttachmentID = instanceID, s.newID("eni-attach")
+	s.attaching(ni)
+}
+
+// attaching marks the attached ni as attaching while WithSettleAfter holds
+// attachments, and in use otherwise. The caller holds s.mu.
+func (s *Server) attaching(ni *NetworkInterface) {
+	ni.Status, ni.wait = statusInUse, 0
+	if s.settleAfter != 0 {
+		ni.Status, ni.wait = attachmentAttaching, max(s.settleAfter, 0)
+	}
+}
+
+func (ni *NetworkInterface) release() {
+	ni.Status, ni.InstanceID, ni.AttachmentID, ni.DeleteOnTermination, ni.wait = statusAvailable, "", "", false, 0
+}
+
+// settle completes ni's attachment or detachment.
+func (ni *NetworkInterface) settle() {
+	switch ni.Status {
+	case attachmentAttaching:
+		ni.Status = statusInUse
+	case attachmentDetaching:
+		ni.release()
+	}
+	ni.wait = 0
+}
+
+// advanceInterface counts a describe of ni, settling it once enough have
+// seen it attaching or detaching. The caller holds s.mu.
+func (s *Server) advanceInterface(ni *NetworkInterface) {
+	if !ni.transitional() || s.settleAfter < 0 {
+		return
+	}
+	if ni.wait > 0 {
+		ni.wait--
+		return
+	}
+	ni.settle()
 }
 
 type interfaceXML struct {
@@ -61,7 +130,7 @@ type interfaceXML struct {
 	RequesterManaged   bool            `xml:"requesterManaged"`
 	Status             string          `xml:"status"`
 	MACAddress         string          `xml:"macAddress"`
-	PrivateIPAddress   string          `xml:"privateIpAddress"`
+	PrivateIPAddress   string          `xml:"privateIpAddress,omitempty"`
 	SourceDestCheck    bool            `xml:"sourceDestCheck"`
 	Groups             []groupXML      `xml:"groupSet>item,omitempty"`
 	Attachment         *attachmentXML  `xml:"attachment,omitempty"`
@@ -117,11 +186,16 @@ func (ni *NetworkInterface) xml(a *Address) interfaceXML {
 		out.Groups = append(out.Groups, groupXML{g})
 	}
 	if ni.InstanceID != "" {
-		out.Attachment = &attachmentXML{AttachmentID: ni.AttachmentID, InstanceID: ni.InstanceID, Status: "attached", DeleteOnTermination: ni.DeleteOnTermination}
+		out.Attachment = &attachmentXML{
+			AttachmentID: ni.AttachmentID, InstanceID: ni.InstanceID, DeviceIndex: ni.DeviceIndex, NetworkCardIndex: ni.NetworkCardIndex,
+			Status: ni.attachmentStatus(), DeleteOnTermination: ni.DeleteOnTermination,
+		}
 	}
 	out.Association = a.association()
 
-	out.PrivateIPAddresses = []privateIPXML{{PrivateIPAddress: ni.PrivateIPAddress, Primary: true, Association: out.Association}}
+	if ni.PrivateIPAddress != "" {
+		out.PrivateIPAddresses = []privateIPXML{{PrivateIPAddress: ni.PrivateIPAddress, Primary: true, Association: out.Association}}
+	}
 	return out
 }
 
@@ -144,6 +218,11 @@ func interfaceFields(ni *NetworkInterface, a *Address) func(string) ([]string, b
 			return one(ni.AttachmentID), true
 		case "attachment.instance-id":
 			return one(ni.InstanceID), true
+		case "attachment.status":
+			if ni.InstanceID == "" {
+				return nil, true
+			}
+			return []string{ni.attachmentStatus()}, true
 		case "availability-zone":
 			return one(ni.AvailabilityZone), true
 		case "description":
@@ -184,16 +263,24 @@ func (s *Server) storeInterface(region string, ni NetworkInterface) (*NetworkInt
 		if ni.InstanceID != "" {
 			ni.Status = statusInUse
 		}
-	case statusAvailable:
+	case statusAvailable, statusAssociated:
 		if ni.InstanceID != "" {
-			return nil, invalidValue("A network interface attached to instance '%s' cannot be available.", ni.InstanceID)
+			return nil, invalidValue("A network interface attached to instance '%s' cannot be %s.", ni.InstanceID, ni.Status)
+		}
+	case attachmentAttaching, attachmentDetaching:
+		if ni.InstanceID == "" {
+			return nil, invalidValue("A network interface that is %s needs the instance it is attached to.", ni.Status)
 		}
 	case statusInUse:
 	default:
-		return nil, invalidValue("Invalid network interface status '%s'.", ni.Status)
+		return nil, invalidValue("Invalid network interface status '%s'; valid values are %s.", ni.Status, strings.Join(interfaceStatuses, ", "))
 	}
-	if ni.InterfaceType != "" && !slices.Contains(interfaceTypes, ni.InterfaceType) {
+	efaOnly := ni.InterfaceType == interfaceTypeEFAOnly
+	switch {
+	case ni.InterfaceType != "" && !efaOnly && !slices.Contains(interfaceTypes, ni.InterfaceType):
 		return nil, invalidValue("Invalid network interface type '%s'.", ni.InterfaceType)
+	case efaOnly && ni.PrivateIPAddress != "":
+		return nil, invalidValue("An efa-only network interface cannot have a private IP address.")
 	}
 	if ni.NetworkInterfaceID != "" && !strings.HasPrefix(ni.NetworkInterfaceID, "eni-") {
 		return nil, invalidValue("Invalid network interface ID '%s'.", ni.NetworkInterfaceID)
@@ -219,7 +306,7 @@ func (s *Server) storeInterface(region string, ni NetworkInterface) (*NetworkInt
 			return nil, clientError("InvalidIPAddress.InUse", "The specified address %s is already in use.", ni.PrivateIPAddress)
 		}
 	}
-	if sub != nil && ni.PrivateIPAddress == "" {
+	if sub != nil && ni.PrivateIPAddress == "" && !efaOnly {
 		ip, ok := s.allocateInSubnet(sub)
 		if !ok {
 			return nil, insufficientAddresses(sub.SubnetID)
@@ -229,10 +316,12 @@ func (s *Server) storeInterface(region string, ni NetworkInterface) (*NetworkInt
 	if old, ok := rs.interfaces[ni.NetworkInterfaceID]; ok {
 		delete(s.privateIPs, privateKey(region, old.SubnetID, old.PrivateIPAddress))
 	}
-	if ni.PrivateIPAddress == "" {
+	if ni.PrivateIPAddress == "" && !efaOnly {
 		ni.PrivateIPAddress = s.allocatePrivate(region, ni.SubnetID)
 	}
-	s.privateIPs[privateKey(region, ni.SubnetID, ni.PrivateIPAddress)] = ni.NetworkInterfaceID
+	if !efaOnly {
+		s.privateIPs[privateKey(region, ni.SubnetID, ni.PrivateIPAddress)] = ni.NetworkInterfaceID
+	}
 	ni.Region = region
 	if ni.AvailabilityZone == "" {
 		ni.AvailabilityZone = region + "a"
@@ -240,11 +329,15 @@ func (s *Server) storeInterface(region string, ni NetworkInterface) (*NetworkInt
 	if ni.MACAddress == "" {
 		ni.MACAddress = s.newMAC()
 	}
-	if ni.Status == statusInUse && ni.InstanceID != "" && ni.AttachmentID == "" {
+	if ni.InstanceID != "" && ni.AttachmentID == "" {
 		ni.AttachmentID = s.newID("eni-attach")
 	}
 	if ni.InstanceID == "" {
 		ni.AttachmentID, ni.DeleteOnTermination = "", false
+	}
+	ni.wait = 0
+	if ni.transitional() {
+		ni.wait = max(s.settleAfter, 0)
 	}
 	stored := ni.clone()
 	rs.interfaces[ni.NetworkInterfaceID] = &stored
@@ -377,10 +470,13 @@ func (s *Server) describeNetworkInterfaces(c *call) (response, *apiError) {
 	var matched []*NetworkInterface
 	for _, id := range slices.Sorted(maps.Keys(rs.interfaces)) {
 		ni := rs.interfaces[id]
-		if len(ids) > 0 && !slices.Contains(ids, id) || !matchFilters(filters, interfaceFields(ni, associated[id])) {
+		if len(ids) > 0 && !slices.Contains(ids, id) {
 			continue
 		}
-		matched = append(matched, ni)
+		s.advanceInterface(ni)
+		if matchFilters(filters, interfaceFields(ni, associated[id])) {
+			matched = append(matched, ni)
+		}
 	}
 	page, next := paginate(matched, func(ni *NetworkInterface) string { return ni.NetworkInterfaceID }, after, limit)
 	resp := &describeNetworkInterfacesResponse{NextToken: next}
@@ -405,7 +501,7 @@ func (s *Server) deleteNetworkInterface(c *call) (response, *apiError) {
 	if !ok {
 		return nil, interfaceNotFound(id)
 	}
-	if ni.Status == statusInUse {
+	if ni.Status != statusAvailable {
 		return nil, clientError("InvalidNetworkInterface.InUse", "The network interface '%s' is currently in use.", id)
 	}
 	s.removeInterface(rs, ni)
@@ -451,7 +547,10 @@ func (s *Server) LookupNetworkInterface(region, id string) (NetworkInterface, bo
 // replacing an interface with the same ID, and returns it as stored. It
 // requires a subnet ID and fills in what ni leaves empty, such as the ID,
 // private IP address and MAC address. An interface with an InstanceID is in
-// use. Use it to set up state, such as an interface another owner holds.
+// use unless its Status says it is attaching or detaching, which settles as
+// an attachment a call made would. An "associated" interface has no
+// InstanceID. Use it to set up state, such as an interface another owner
+// holds.
 func (s *Server) PutNetworkInterface(region string, ni NetworkInterface) (NetworkInterface, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -465,25 +564,32 @@ func (s *Server) PutNetworkInterface(region string, ni NetworkInterface) (Networ
 // ErrNotFound is returned by the server's methods for a resource it does not hold.
 var ErrNotFound = errors.New("ec2: resource not found")
 
-// AttachNetworkInterface marks the interface with id in region attached to
+// AttachNetworkInterface attaches the interface with id in region to
 // instanceID, as attaching it to an instance would: its status becomes
-// "in-use", so it cannot be deleted until [Server.DetachNetworkInterface].
+// "in-use", or "attaching" while [WithSettleAfter] holds the attachment, so
+// it cannot be deleted until [Server.DetachNetworkInterface]. An instance the
+// server holds lists the interface, and releases it when it terminates.
 func (s *Server) AttachNetworkInterface(region, id, instanceID string) error {
 	if instanceID == "" {
 		return errors.New("ec2: attaching a network interface needs an instance ID")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ni, ok := s.lookupRegion(region).interfaces[id]
+	rs := s.lookupRegion(region)
+	ni, ok := rs.interfaces[id]
 	if !ok {
 		return fmt.Errorf("network interface %s in %s: %w", id, region, ErrNotFound)
 	}
-	ni.Status, ni.InstanceID, ni.AttachmentID = statusInUse, instanceID, s.newID("eni-attach")
+	s.attach(ni, instanceID)
+	if inst, ok := rs.instances[instanceID]; ok && !slices.Contains(inst.NetworkInterfaceIDs, id) {
+		inst.NetworkInterfaceIDs = append(inst.NetworkInterfaceIDs, id)
+	}
 	return nil
 }
 
-// DetachNetworkInterface marks the interface with id in region detached: its
-// status becomes "available".
+// DetachNetworkInterface detaches the interface with id in region: its
+// status becomes "available", or "detaching" while [WithSettleAfter] holds
+// the detachment.
 func (s *Server) DetachNetworkInterface(region, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -491,6 +597,10 @@ func (s *Server) DetachNetworkInterface(region, id string) error {
 	if !ok {
 		return fmt.Errorf("network interface %s in %s: %w", id, region, ErrNotFound)
 	}
-	ni.Status, ni.InstanceID, ni.AttachmentID, ni.DeleteOnTermination = statusAvailable, "", "", false
+	if s.settleAfter == 0 || ni.InstanceID == "" {
+		ni.release()
+		return nil
+	}
+	ni.Status, ni.wait = attachmentDetaching, max(s.settleAfter, 0)
 	return nil
 }
