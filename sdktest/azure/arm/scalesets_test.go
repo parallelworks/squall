@@ -326,15 +326,11 @@ func TestScaleSetLostResponses(t *testing.T) {
 	if *set.SKU.Capacity != 3 {
 		t.Fatalf("capacity after a retried create = %d", *set.SKU.Capacity)
 	}
-	// The SDK does not retry a POST whose response was lost; a caller that
-	// does finds the instance gone.
+	// The SDK retries even a POST whose connection broke before the answer,
+	// and the retry finds the instance gone.
 	ids := armcompute.VirtualMachineScaleSetVMInstanceRequiredIDs{InstanceIDs: []*string{new("2")}}
-	if _, err := c.sets.BeginDeleteInstances(t.Context(), group, "set", ids, nil); err == nil {
-		t.Fatal("deleteInstances with a lost response succeeded")
-	}
-	dp, err := c.sets.BeginDeleteInstances(t.Context(), group, "set", ids, nil)
-	if _, err = wait(t, dp, err); code(err) != "InvalidParameter" {
-		t.Fatalf("retried deleteInstances = %v", err)
+	if _, err := c.sets.BeginDeleteInstances(t.Context(), group, "set", ids, nil); code(err) != "InvalidParameter" {
+		t.Fatalf("deleteInstances with a lost response = %v, want the retry's InvalidParameter", err)
 	}
 	if got := c.server.ScaleSets(); got[0].Capacity != 2 || len(got[0].VMs) != 2 {
 		t.Fatalf("scale set = %+v", got)
