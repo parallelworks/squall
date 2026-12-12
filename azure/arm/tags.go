@@ -14,7 +14,9 @@ func (s *Server) registerTagRoutes() {
 // getTags answers the tags of the group or resource the call's scope names,
 // which must exist.
 func (s *Server) getTags(c *call) (*reply, *apiError) {
-	scope := strings.TrimSuffix(c.r.URL.Path, tagsSuffix)
+	// The route ends in the four segments of tagsSuffix, which it matched without regard to case.
+	segs := strings.Split(strings.Trim(c.r.URL.Path, "/"), "/")
+	scope := "/" + strings.Join(segs[:len(segs)-4], "/")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g, ok := s.groups[groupKey(c)]

@@ -49,19 +49,22 @@ var blobDataActions = []string{
 }
 
 // policyPermission is what the policy p allows, as one role assignment's
-// permissions: each grant that covers an action among the actions, and each
-// that covers a data action the server checks among the data actions, so a
-// grant of * is in both, as the policy grants data actions with it.
+// permissions: each grant under the blob data actions' prefix, or that
+// covers a blob data action the server checks, among the data actions, and
+// each grant not under that prefix among the actions, so * and
+// Microsoft.Storage/* are in both, as the policy grants data actions with
+// them.
 func policyPermission(p *access.Policy) Permission {
 	if p == nil {
 		return Permission{Actions: []string{"*"}, DataActions: []string{"*"}}
 	}
 	var out Permission
 	for _, g := range p.Permissions() {
-		if slices.ContainsFunc(blobDataActions, access.Allow(g).Grants) {
+		data := len(g) >= len(blobAction) && strings.EqualFold(g[:len(blobAction)], blobAction)
+		if data || slices.ContainsFunc(blobDataActions, access.Allow(g).Grants) {
 			out.DataActions = append(out.DataActions, g)
 		}
-		if len(g) < len(blobAction) || !strings.EqualFold(g[:len(blobAction)], blobAction) {
+		if !data {
 			out.Actions = append(out.Actions, g)
 		}
 	}
@@ -83,7 +86,7 @@ func (s *Server) listPermissions(c *call) (*reply, *apiError) {
 	if perms == nil {
 		perms = []Permission{policyPermission(s.policy)}
 	}
-	return pageInOrder(s, c, perms, func(p Permission) any {
+	return pageFixed(s, c, perms, func(p Permission) any {
 		list := func(v []string) []string { return append([]string{}, v...) }
 		return map[string]any{
 			"actions": list(p.Actions), "notActions": list(p.NotActions),

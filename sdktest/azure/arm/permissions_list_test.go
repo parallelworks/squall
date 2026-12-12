@@ -112,6 +112,57 @@ func TestPermissionsFollowThePolicy(t *testing.T) {
 	}
 }
 
+func TestPermissionsPutBlobGrantsAmongDataActions(t *testing.T) {
+	const superUser = "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/runAsSuperUser/action"
+	c := setup(t, arm.WithPolicy(access.Allow(permissionsRead, superUser, "Microsoft.Storage/*")))
+	blocks, _, err := c.subscriptionPermissions(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 1 || !slices.Equal(blocks[0].Actions, []string{permissionsRead, "Microsoft.Storage/*"}) ||
+		!slices.Equal(blocks[0].DataActions, []string{superUser, "Microsoft.Storage/*"}) {
+		t.Fatalf("permissions = %+v", blocks)
+	}
+}
+
+// rawGet answers a GET of path, which may spell its segments in any case, through a raw ARM client.
+func (c *clients) rawGet(t *testing.T, path string) (*http.Response, error) {
+	t.Helper()
+	client, err := azarm.NewClient("squall-sdktest", "v0.0.1", credential{}, c.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := runtime.NewRequest(t.Context(), http.MethodGet, runtime.JoinPaths(client.Endpoint(), path)+"?api-version=2024-01-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Pipeline().Do(req)
+	if err == nil && !runtime.HasStatusCode(resp, http.StatusOK) {
+		err = runtime.NewResponseError(resp)
+	}
+	return resp, err
+}
+
+func TestTagsAtAScopeSpelledInLowerCase(t *testing.T) {
+	c := setup(t)
+	c.createGroup(t, group, map[string]*string{"owner": new("a")})
+	pip := c.createPIP(t, "pip")
+	for _, scope := range []string{groupResourceID(group), *pip.ID} {
+		resp, err := c.rawGet(t, scope+"/providers/microsoft.resources/TAGS/default")
+		if err != nil {
+			t.Fatalf("tags at %s = %v", scope, err)
+		}
+		var body struct {
+			ID string `json:"id"`
+		}
+		err = runtime.UnmarshalAsJSON(resp, &body)
+		resp.Body.Close()
+		if err != nil || body.ID != scope+"/providers/Microsoft.Resources/tags/default" {
+			t.Fatalf("tags at %s = %+v, %v", scope, body, err)
+		}
+	}
+}
+
 func TestPermissionsNeedTheirAction(t *testing.T) {
 	c := setup(t, arm.WithPolicy(access.Allow("Microsoft.Compute/*")))
 	_, _, err := c.subscriptionPermissions(t)
