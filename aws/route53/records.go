@@ -61,13 +61,15 @@ func (rs *RecordSet) matches(other *RecordSet) bool {
 	return slices.Equal(a, b)
 }
 
-// defaultRecordSets are the SOA and NS record sets Route 53 creates with a private zone.
-func defaultRecordSets(zone string) []*RecordSet {
+// defaultRecordSets are the SOA and NS record sets Route 53 creates with a zone served by nameServers.
+func defaultRecordSets(zone string, nameServers []string) []*RecordSet {
+	values := make([]string, 0, len(nameServers))
+	for _, ns := range nameServers {
+		values = append(values, ns+".")
+	}
 	return []*RecordSet{
-		{Name: zone, Type: "NS", TTL: 172800, Values: []string{
-			"ns-1536.awsdns-00.co.uk.", "ns-0.awsdns-00.com.", "ns-1024.awsdns-00.org.", "ns-512.awsdns-00.net.",
-		}},
-		{Name: zone, Type: "SOA", TTL: 900, Values: []string{"ns-1536.awsdns-00.co.uk. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400"}},
+		{Name: zone, Type: "NS", TTL: 172800, Values: values},
+		{Name: zone, Type: "SOA", TTL: 900, Values: []string{values[0] + " awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400"}},
 	}
 }
 
