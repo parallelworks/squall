@@ -130,7 +130,8 @@ func (s *Service) Handle(routes ...Route) {
 	}
 }
 
-// ServeHTTP answers a call with an opc-request-id, echoing the client's.
+// ServeHTTP answers a call with an opc-request-id, echoing the client's, and
+// echoes an opc-client-request-id.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.requests++
@@ -140,6 +141,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id = client + "/" + id
 	}
 	w.Header().Set("opc-request-id", id)
+	if client := r.Header.Get("opc-client-request-id"); client != "" {
+		w.Header().Set("opc-client-request-id", client)
+	}
 	s.mux.ServeHTTP(w, r)
 }
 

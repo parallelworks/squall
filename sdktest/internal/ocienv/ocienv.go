@@ -18,9 +18,11 @@ import (
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/core"
 	"github.com/oracle/oci-go-sdk/v65/identity"
+	"github.com/oracle/oci-go-sdk/v65/objectstorage"
 
 	ocicore "github.com/parallelworks/squall/oci/core"
 	ociidentity "github.com/parallelworks/squall/oci/identity"
+	ociobjectstorage "github.com/parallelworks/squall/oci/objectstorage"
 )
 
 // The tenancy, user, compartment and image the environment seeds.
@@ -45,8 +47,9 @@ var key = sync.OnceValue(func() *rsa.PrivateKey {
 
 // Env is a set of stand-ins serving one region of a tenancy.
 type Env struct {
-	Identity *ociidentity.Server
-	Core     *ocicore.Server
+	Identity      *ociidentity.Server
+	Core          *ocicore.Server
+	ObjectStorage *ociobjectstorage.Server
 	// Key is the user's API signing key.
 	Key *rsa.PrivateKey
 	// Fingerprint is the key's fingerprint.
@@ -56,13 +59,15 @@ type Env struct {
 
 // Options configure the stand-ins of an [Env].
 type Options struct {
-	Identity []ociidentity.Option
-	Core     []ocicore.Option
+	Identity      []ociidentity.Option
+	Core          []ocicore.Option
+	ObjectStorage []ociobjectstorage.Option
 }
 
 // Start serves an identity server for a tenancy with the compartment
-// Compartment and the user User, whose API key it registers, and a core
-// server with the image ImageID that checks requests against it.
+// Compartment and the user User, whose API key it registers, and core and
+// object storage servers, the core one with the image ImageID, that check
+// requests against it.
 func Start(t *testing.T, o Options) *Env {
 	t.Helper()
 	e := &Env{Key: key(), routes: map[string]string{}}
@@ -74,8 +79,10 @@ func Start(t *testing.T, o Options) *Env {
 	e.Core = ocicore.New(append([]ocicore.Option{
 		ocicore.WithIdentity(e.Identity), ocicore.WithImage(ocicore.Image{ID: ImageID, DisplayName: "Oracle-Linux-9"}),
 	}, o.Core...)...)
+	e.ObjectStorage = ociobjectstorage.New(append([]ociobjectstorage.Option{ociobjectstorage.WithIdentity(e.Identity)}, o.ObjectStorage...)...)
 	e.Serve(t, e.Identity.Host(), e.Identity)
 	e.Serve(t, e.Core.Host(), e.Core)
+	e.Serve(t, e.ObjectStorage.Host(), e.ObjectStorage)
 	return e
 }
 
@@ -150,6 +157,18 @@ func (e *Env) IdentityClient(t *testing.T) identity.IdentityClient {
 	c, err := identity.NewIdentityClientWithConfigurationProvider(e.Provider())
 	if err != nil {
 		t.Fatalf("identity client: %v", err)
+	}
+	e.Point(&c.BaseClient)
+	return c
+}
+
+// ObjectStorageClient returns an ObjectStorageClient for the user's
+// provider, pointed at the stand-ins.
+func (e *Env) ObjectStorageClient(t *testing.T) objectstorage.ObjectStorageClient {
+	t.Helper()
+	c, err := objectstorage.NewObjectStorageClientWithConfigurationProvider(e.Provider())
+	if err != nil {
+		t.Fatalf("object storage client: %v", err)
 	}
 	e.Point(&c.BaseClient)
 	return c
