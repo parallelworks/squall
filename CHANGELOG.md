@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.41.0](https://github.com/parallelworks/squall/compare/v0.40.0...v0.41.0) (2026-12-13)
+
+
+### Features
+
+* **oci:** block volumes, the boot volumes launches make, and their backups, with tags updated under If-Match ([#146](https://github.com/parallelworks/squall/issues/146)) ([017361f](https://github.com/parallelworks/squall/commit/017361fcc83a745ab60e4a0a313a51cd4ffe5355))
+
 ## [0.40.0](https://github.com/parallelworks/squall/compare/v0.39.0...v0.40.0) (2026-12-12)
 
 
