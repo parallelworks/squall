@@ -33,6 +33,22 @@ func BenchmarkLaunchGetListAndTerminate(b *testing.B) {
 	}
 }
 
+func BenchmarkCreateTagBackUpAndDeleteAVolume(b *testing.B) {
+	s := newServer(core.WithClock(minutes()))
+	for i := range 1000 {
+		must(b, send(b, s, http.MethodPost, "volumes", volumeBody(fmt.Sprintf("data-%d", i))), http.StatusOK)
+	}
+	for b.Loop() {
+		id := must(b, send(b, s, http.MethodPost, "volumes", volumeBody("data")), http.StatusOK).id()
+		etag := must(b, send(b, s, http.MethodGet, "volumes/"+id, nil), http.StatusOK).header.Get("etag")
+		must(b, send(b, s, http.MethodPut, "volumes/"+id, obj{"freeformTags": obj{"team": "s1"}}, "If-Match", etag), http.StatusOK)
+		backup := must(b, send(b, s, http.MethodPost, "volumeBackups", obj{"volumeId": id}), http.StatusOK).id()
+		must(b, send(b, s, http.MethodGet, "volumes?limit=100&displayName=data-5&compartmentId="+compartment, nil), http.StatusOK)
+		must(b, send(b, s, http.MethodDelete, "volumeBackups/"+backup, nil), http.StatusNoContent)
+		must(b, send(b, s, http.MethodDelete, "volumes/"+id, nil), http.StatusNoContent)
+	}
+}
+
 func BenchmarkBuildAndTearDownANetwork(b *testing.B) {
 	s := newServer()
 	for b.Loop() {

@@ -76,9 +76,9 @@ func LimitExceeded(format string, args ...any) *Error {
 }
 
 // NoEtagMatch refuses a change whose If-Match header is not the resource's
-// etag.
+// etag, with the message OCI's API error reference gives.
 func NoEtagMatch() *Error {
-	return Errorf(http.StatusPreconditionFailed, "NoEtagMatch", "The resource's etag does not match the value of the If-Match header.")
+	return Errorf(http.StatusPreconditionFailed, "NoEtagMatch", "The ETag specified in the request does not match the ETag for the resource.")
 }
 
 // Unimplemented answers a call the stand-in does not serve.

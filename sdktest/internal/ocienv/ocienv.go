@@ -159,6 +159,18 @@ func (e *Env) Network(t *testing.T) core.VirtualNetworkClient {
 	return c
 }
 
+// Blockstorage returns a BlockstorageClient for the user's provider, pointed
+// at the stand-ins.
+func (e *Env) Blockstorage(t *testing.T) core.BlockstorageClient {
+	t.Helper()
+	c, err := core.NewBlockstorageClientWithConfigurationProvider(e.Provider())
+	if err != nil {
+		t.Fatalf("blockstorage client: %v", err)
+	}
+	e.Point(&c.BaseClient)
+	return c
+}
+
 // IdentityClient returns an IdentityClient for the user's provider, pointed
 // at the stand-ins.
 func (e *Env) IdentityClient(t *testing.T) identity.IdentityClient {
