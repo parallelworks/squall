@@ -37,6 +37,11 @@ func (r response) list() []any { l, _ := r.body.([]any); return l }
 
 func send(tb testing.TB, s *core.Server, method, path string, body any, header ...string) response {
 	tb.Helper()
+	return do(tb, s, request(tb, method, path, body, header...))
+}
+
+func request(tb testing.TB, method, path string, body any, header ...string) *http.Request {
+	tb.Helper()
 	var b string
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -49,12 +54,17 @@ func send(tb testing.TB, s *core.Server, method, path string, body any, header .
 	for i := 0; i+1 < len(header); i += 2 {
 		r.Header.Set(header[i], header[i+1])
 	}
+	return r
+}
+
+func do(tb testing.TB, s *core.Server, r *http.Request) response {
+	tb.Helper()
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, r)
 	out := response{code: rec.Code, header: rec.Header()}
 	if rec.Body.Len() > 0 {
 		if err := json.Unmarshal(rec.Body.Bytes(), &out.body); err != nil {
-			tb.Fatalf("%s %s: %v in %q", method, path, err, rec.Body)
+			tb.Fatalf("%s %s: %v in %q", r.Method, r.URL.Path, err, rec.Body)
 		}
 	}
 	return out

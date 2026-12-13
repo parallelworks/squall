@@ -34,7 +34,8 @@ type entry[T any] struct {
 	val     T
 	etag    string
 	pending oci.Pending
-	// gone is when an instance became TERMINATED.
+	// gone is when an instance, volume, boot volume or backup became
+	// TERMINATED.
 	gone time.Time
 	// to is the state an instance action in progress ends in.
 	to string

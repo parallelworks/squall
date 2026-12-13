@@ -216,7 +216,7 @@ func (s *Server) dropVcn(id string) {
 		for _, a := range s.attachments {
 			if inst, ok := s.instances[a.val.InstanceID]; ok && a.val.SubnetID == snID && inst.val.LifecycleState != "TERMINATED" {
 				inst.pending.Finish()
-				s.terminated(inst)
+				s.terminated(inst, false)
 			}
 		}
 		s.dropSubnet(snID)

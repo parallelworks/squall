@@ -42,7 +42,7 @@ failure replays from its seed.
 | [`gcp/servicenetworking`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/servicenetworking) | Service Networking: private service connections (create, list by network, patch with force, deleteConnection), checked against a `gcp/compute` server's networks and allocated ranges and peering the network there, and their long-running operations (get). |
 | [`gcp/serviceusage`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/serviceusage) | Service Usage: services (enable, disable, get, list by state) in projects seeded by the test and named by number or ID, and their long-running operations (get). |
 | [`gcp/storage`](https://pkg.go.dev/github.com/parallelworks/squall/gcp/storage) | Cloud Storage: buckets (insert, get, list, patch labels, versioning, CORS, retention policies, soft delete policies, Requester Pays and uniform bucket-level access, lock a retention policy, delete with soft delete, list and restore soft-deleted ones, IAM policies with the project's default bindings, set with etag checks and testIamPermissions), managed folders (insert, get, list with prefixes and pages, delete, empty unless allowNonEmpty) and objects (multipart and media uploads, get, patch and update metadata, temporary, event-based and default holds, object retention, list with versions or soft-deleted generations, delete by generation, restore). |
-| [`oci/core`](https://pkg.go.dev/github.com/parallelworks/squall/oci/core) | Oracle Cloud Infrastructure Compute and Virtual Network: instances (launch on flex and fixed shapes with a VNIC, private IP and public IP in their subnet, get, list with filters and pages, start, stop, reset, terminate) and their VNIC attachments, VNICs, private and public IPs, and VCNs with their default route table, security list and DHCP options, subnets checked against the VCN's CIDR blocks, internet and NAT gateways, route tables and security lists (create, get, list, update security lists and DHCP options, delete refused while anything depends on them), with lifecycle states a test can hold, deleted VCNs and subnets kept `TERMINATED` among them. |
+| [`oci/core`](https://pkg.go.dev/github.com/parallelworks/squall/oci/core) | Oracle Cloud Infrastructure Compute, Virtual Network and Block Volume: instances (launch on flex and fixed shapes with a VNIC, private IP and public IP in their subnet and a boot volume, get, list with filters and pages, start, stop, reset, terminate, deleting the boot volume unless it is preserved) and their VNIC attachments, VNICs, private and public IPs, and VCNs with their default route table, security list and DHCP options, subnets checked against the VCN's CIDR blocks, internet and NAT gateways, route tables and security lists (create, get, list, update security lists and DHCP options, delete refused while anything depends on them), and block volumes, boot volumes and their backups (create volumes and backups, get, list with filters and pages, update names and tags with If-Match, delete, a boot volume refused while its instance lives), with lifecycle states a test can hold, deleted VCNs and subnets kept `TERMINATED` among them. |
 | [`oci/filestorage`](https://pkg.go.dev/github.com/parallelworks/squall/oci/filestorage) | Oracle Cloud Infrastructure File Storage: file systems, mount targets that take a private IP in a subnet on an `oci/core` server and hold an export set, and exports (create, get, list with filters and pages, update mount targets, delete refused while exported), with lifecycle states a test can hold. |
 | [`oci/identity`](https://pkg.go.dev/github.com/parallelworks/squall/oci/identity) | Oracle Cloud Infrastructure Identity: a tenancy with compartments, the API keys whose signatures the other OCI stand-ins verify, availability domains (list), and tag namespaces (get, list across subcompartments with pages) and their tag definitions (list), which the other stand-ins check defined tags against. |
 | [`oci/objectstorage`](https://pkg.go.dev/github.com/parallelworks/squall/oci/objectstorage) | Oracle Cloud Infrastructure Object Storage: the namespace (get), buckets (create, get, list with tags and pages, update tags with If-Match, delete refused while they hold objects or pre-authenticated requests), objects (put, get, head, list with prefix, delimiter and pages, delete) and pre-authenticated requests (create, get, list, delete). |
@@ -1292,9 +1292,11 @@ For Oracle Cloud Infrastructure:
   tag definitions, which name their namespace, and objects and
   pre-authenticated requests, which name their bucket. Lists page with
   `page` and `opc-next-page`, but for objects, which page with `start` and
-  `nextStartWith`. Compute, Virtual Network and File Storage creates and
-  instance actions honor `opc-retry-token`; no Object Storage call does.
-  Updates and deletes honor `If-Match`. Errors carry OCI's `code` and
+  `nextStartWith`. Compute, Virtual Network, Block Volume and File Storage
+  creates and instance actions honor `opc-retry-token`; no Object Storage
+  call does. Updates and deletes honor `If-Match`, answering 412
+  `NoEtagMatch` for Compute, Virtual Network, Block Volume and File Storage
+  with the message OCI's API reference gives. Errors carry OCI's `code` and
   `message` and an `opc-request-id`, and access the policy refuses answers
   404, `NotAuthorizedOrNotFound` or, for a bucket, `BucketNotFound`, as OCI
   hides what the caller may not see. A defined tag whose namespace or key
@@ -1303,10 +1305,15 @@ For Oracle Cloud Infrastructure:
 - `WithSettleAfter(n)` keeps a new resource `PROVISIONING` or `CREATING`,
   and a deleted one `TERMINATING` or `DELETING`, for `n` reads, or until the
   test calls `Settle`; a launch's VNIC attachment stays `ATTACHING` without a
-  VNIC until its instance runs. `fault.FailOperation` on a create lets it
-  fail once it settles: an instance ends `TERMINATED` and a file system or
-  mount target `FAILED`. Terminated instances and deleted file storage
-  resources stay listed for an hour of the server's clock. A deleted VCN or
+  VNIC until its instance runs. A volume backup's create answers
+  `REQUEST_RECEIVED`, as OCI documents, and the reads it is held for see it
+  `CREATING`. `fault.FailOperation` on a create lets it fail once it
+  settles: an instance ends `TERMINATED`, a volume or backup `FAULTY` and a
+  file system or mount target `FAILED`. Terminated instances, deleted
+  volumes, boot volumes and backups, and deleted file storage resources
+  stay listed for an hour of the server's clock. A launch makes the
+  instance's boot volume, as OCI does, and terminating the instance deletes
+  it unless `preserveBootVolume` is true. A deleted VCN or
   subnet is gone once its delete finishes, unless
   `WithTerminatedNetworksVisible(n)` keeps it `TERMINATED`, to gets and lists
   and their `lifecycleState` filter, for `n` reads or until `Settle`: OCI
@@ -1318,12 +1325,13 @@ For Oracle Cloud Infrastructure:
 - Deletes are refused while something depends on the resource, as OCI
   refuses them. Compute, Virtual Network and File Storage answer 409
   `Conflict`: a VCN with subnets or gateways, a subnet with VNICs or a mount
-  target's private IP, a gateway a route rule targets, and a file system or
-  mount target with exports. A bucket with pre-authenticated requests
+  target's private IP, a gateway a route rule targets, a boot volume whose
+  instance is not yet terminated, and a file system or mount target with
+  exports. A bucket with pre-authenticated requests
   answers 409 `PreauthenticatedRequestStillExists`, and one with objects 409
   `BucketNotEmpty`.
 - Fault method names are `{service}.{resource}.{action}`, such as
-  `core.instances.launch`, `core.vcns.delete`,
+  `core.instances.launch`, `core.vcns.delete`, `core.bootVolumes.update`,
   `objectstorage.buckets.create` or `filestorage.exports.create`. A rule's
   `Resource` is the call's path below the API version, such as
   `instances/{id}`, or for Object Storage below `/n/`, such as

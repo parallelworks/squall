@@ -1,19 +1,21 @@
 // Package core is a stand-in for the Oracle Cloud Infrastructure Core
-// Services API's Compute and Virtual Network services, for testing code
-// that launches instances and builds networks through the official OCI Go
-// SDK's ComputeClient and VirtualNetworkClient.
+// Services API's Compute, Virtual Network and Block Volume services, for
+// testing code that launches instances, builds networks and keeps volumes
+// through the official OCI Go SDK's ComputeClient, VirtualNetworkClient and
+// BlockstorageClient.
 //
-// [Server] is an [http.Handler] that keeps instances, VCNs and what they hold
-// in memory and answers the REST calls the SDK makes under /20160918, the
-// path both clients use at the iaas endpoint. Serve it with
+// [Server] is an [http.Handler] that keeps instances, VCNs, volumes and what
+// they hold in memory and answers the REST calls the SDK makes under
+// /20160918, the path the clients use at the iaas endpoint. Serve it with
 // [net/http/httptest] and point the clients at srv.URL. A [fault.Injector]
 // makes chosen calls fail, including after they took effect, so tests can
 // check that code which retries converges and cleans up.
 //
 // It covers:
 //
-//   - instances: launch, get, list, the START, STOP, SOFTSTOP, RESET and
-//     SOFTRESET actions, terminate; and their VNIC attachments: list;
+//   - instances: launch, which makes the instance's boot volume, get, list,
+//     the START, STOP, SOFTSTOP, RESET and SOFTRESET actions, terminate; and
+//     their VNIC attachments: list;
 //   - VCNs: create, with a default route table, security list and DHCP
 //     options, get, list, delete;
 //   - subnets: create, get, list, delete;
@@ -21,11 +23,14 @@
 //   - route tables: create, get, list, delete;
 //   - security lists: create, get, list, update, delete;
 //   - DHCP options: get, update;
-//   - VNICs and private IPs: get; public IPs: get, update.
+//   - VNICs and private IPs: get; public IPs: get, update;
+//   - block volumes, volume backups and boot volume backups: create, get,
+//     list, update, delete; boot volumes: get, list, update, delete.
 //
-// Other methods, such as images, shapes, boot volumes, VCN and subnet
-// updates, network security groups and other gateways, answer 404. Where it
-// differs from OCI:
+// Other methods, such as images, shapes, VCN and subnet updates, network
+// security groups, other gateways, CreateBootVolume, volume and boot volume
+// attachments, volume groups, backup policies, KMS keys, replicas, backup
+// copies and compartment moves, answer 404. Where it differs from OCI:
 //
 //   - [WithIdentity] makes the server accept only requests signed with an
 //     API key an [identity.Server] holds, as OCI does, answer others with
@@ -42,9 +47,8 @@
 //     A flex shape takes a shape config, 1 to 64 OCPUs and 1 to 64 GB of
 //     memory per OCPU, and defaults to 1 OCPU; a fixed shape refuses one with
 //     400. Images are those [WithImage] adds; a launch from another answers
-//     404 NotAuthorizedOrNotFound. Boot volumes are not modeled beyond their
-//     size, 50 to 32768 GB. Capacity, quotas and service limits are not
-//     modeled.
+//     404 NotAuthorizedOrNotFound. Capacity, quotas and service limits are
+//     not modeled.
 //   - A launch gives the instance a primary VNIC in its subnet, with the
 //     lowest private IP that is free, past the two addresses OCI reserves at
 //     the start of the subnet, and, unless the subnet prohibits it or the
@@ -54,17 +58,48 @@
 //     hostnameLabel and createVnicDetails.hostnameLabel differ answers 400. A
 //     launch into, or an address taken in, a subnet that is not AVAILABLE
 //     answers 409 IncorrectState.
+//   - A launch also makes the instance's boot volume, as OCI does, in its
+//     compartment and availability domain, named "{instance name} (Boot
+//     Volume)" and without the instance's tags. Its size is the launch's
+//     bootVolumeSizeInGBs, 50 to 32768 GB, or the image's [Image.SizeInMBs],
+//     and its performance the launch's bootVolumeVpusPerGB, 10 to 120 in
+//     tens, or 10. A delete of it answers 409 Conflict until its instance is
+//     TERMINATED. Terminating the instance deletes it too, TERMINATING
+//     while the instance is and then TERMINATED, unless preserveBootVolume
+//     is true, when it stays AVAILABLE. OCI does not document a boot
+//     volume's states while its instance launches or terminates; these are
+//     the stand-in's.
+//   - A block volume takes 50 to 32768 GB, as sizeInGBs or the deprecated
+//     sizeInMBs, 1024 by default, as OCI documents, and 0 to 120 VPUs per GB
+//     in tens, 10 by default. A backup goes in the compartment of the volume
+//     it backs up, which must be AVAILABLE, or the create answers 409
+//     IncorrectState, and outlives it. It is MANUAL and of the type asked
+//     for, INCREMENTAL by default, and its size is the volume's. OCI
+//     documents a backup REQUEST_RECEIVED when asked for, CREATING while its
+//     data is imaged and uploaded and AVAILABLE after: here its create
+//     answers REQUEST_RECEIVED and the reads [WithSettleAfter] holds see it
+//     CREATING. Updates take displayName, freeformTags and definedTags. An
+//     update of a TERMINATING volume, boot volume or backup answers 409
+//     IncorrectState, and of a TERMINATED one 404, as a delete does. Not
+//     modeled, and refused with 400: resizes and performance changes, clones
+//     and restores (sourceDetails, volumeBackupId), customer-managed keys,
+//     backup policies, volume groups, replicas, autotuning, cluster placement
+//     groups, SCSI reservations, backup retention and locks, and listing
+//     backups by the backup they were copied from.
 //   - [WithSettleAfter] sets how many reads see a change in progress: a
 //     launched instance PROVISIONING with its VNIC attachment ATTACHING and
-//     no vnicId yet, an instance STOPPING, STARTING or TERMINATING, and a
-//     network resource PROVISIONING or TERMINATING. Every get of the resource
-//     and every list that would show it is a read; a list of VNIC
-//     attachments or a get of a VNIC reads its instance. The default, 0,
-//     finishes each change before the next read, though the call that makes
-//     it answers with the state in progress, as OCI does. [Server.Settle]
-//     finishes every change in progress.
-//   - A terminated instance stays listed, TERMINATED, for an hour of the
-//     server's clock, as OCI keeps it a while, and is gone after. A deleted
+//     no vnicId yet, an instance STOPPING, STARTING or TERMINATING, a
+//     network resource PROVISIONING or TERMINATING, a volume or boot volume
+//     PROVISIONING, a backup CREATING, and a volume, boot volume or backup
+//     TERMINATING. Every get of the resource and every list that would show
+//     it is a read; a list of VNIC attachments or a get of a VNIC reads its
+//     instance, and a get or list of a boot volume reads the instance it
+//     boots too. The default, 0, finishes each change before the next read,
+//     though the call that makes it answers with the state in progress, as
+//     OCI does. [Server.Settle] finishes every change in progress.
+//   - A terminated instance, volume, boot volume or backup stays listed,
+//     TERMINATED, for an hour of the server's clock, as OCI keeps a
+//     terminated instance a while, and is gone after. A deleted
 //     network resource is gone once its delete finishes, and a get answers
 //     404. OCI shows a deleted VCN or subnet TERMINATED for a while first
 //     but does not say how long; [WithTerminatedNetworksVisible] keeps one
@@ -100,11 +135,15 @@
 //     sends for each, sorted by TIMECREATED, newest first, or DISPLAYNAME,
 //     and paged with limit, at most 1000, and page; opc-next-page is set
 //     while more remain. Another parameter answers 400 InvalidParameter.
+//     OCI lists volumes and boot volumes by volumeGroupId as well as by
+//     compartmentId; volume groups not being modeled, these lists require
+//     compartmentId too.
 //   - Creates and instance actions honor opc-retry-token: a retry with the
 //     same token and request answers as the first call did without acting
 //     again, and one with another request answers 409. Updates and deletes
-//     honor If-Match, answering 412 NoEtagMatch when it is not the
-//     resource's etag.
+//     honor If-Match, answering 412 NoEtagMatch, "The ETag specified in the
+//     request does not match the ETag for the resource.", as OCI's API
+//     reference words it, when it is not the resource's etag.
 //   - Freeform tags are limited to 10 and defined tags to 64. With
 //     [WithIdentity], a defined tag whose namespace or key does not exist,
 //     or one the policy does not grant TAG_NAMESPACE_USE for, answers 400
@@ -116,15 +155,17 @@
 // Fault method names are "core.{resource}.{action}", where resource is the
 // path segment of the API, such as instances, vnicAttachments, vcns,
 // subnets, internetGateways, natGateways, routeTables, securityLists,
-// dhcps, vnics, privateIps or publicIps, and action is create (launch for
-// instances), get, list, update, delete (terminate for instances) or
-// action for instance actions. A call's resource is its path below
-// /20160918/, such as "instances" or "vcns/{id}". [fault.FailOperation]
-// accepts a launch, create or delete and lets the change fail once it
-// settles: a launched instance ends TERMINATED, a network resource is gone,
-// a VCN with what was made in it while it provisioned, and a deleted one
-// returns to AVAILABLE; it accepts an instance action that then leaves the
-// instance as it was. It rejects other calls.
+// dhcps, vnics, privateIps, publicIps, volumes, bootVolumes, volumeBackups
+// or bootVolumeBackups, and action is create (launch for instances), get,
+// list, update, delete (terminate for instances) or action for instance
+// actions. A call's resource is its path below /20160918/, such as
+// "instances" or "vcns/{id}". [fault.FailOperation] accepts a launch,
+// create or delete and lets the change fail once it settles: a launched
+// instance ends TERMINATED, with its boot volume, a network resource is
+// gone, a VCN with what was made in it while it provisioned, a volume or
+// backup ends FAULTY, and a deleted one returns to the state it was in; it
+// accepts an instance action that then leaves the instance as it was. It
+// rejects other calls.
 //
 // [WithPolicy] grants the caller a set of OCI permissions and refuses a call
 // that needs one it lacks with 404 NotAuthorizedOrNotFound, as OCI does. The
@@ -132,7 +173,10 @@
 // INSTANCE_CREATE, IMAGE_READ, VNIC_CREATE, VNIC_ATTACH and SUBNET_ATTACH to
 // launch an instance or VCN_CREATE to create a VCN; a route table that
 // targets a gateway also needs INTERNET_GATEWAY_ATTACH or
-// NAT_GATEWAY_ATTACH.
+// NAT_GATEWAY_ATTACH. OCI documents boot volumes' gets, lists, updates and
+// deletes under the volume permissions, such as VOLUME_INSPECT and
+// VOLUME_UPDATE, and a backup's create as needing VOLUME_WRITE as well as
+// VOLUME_BACKUP_CREATE or BOOT_VOLUME_BACKUP_CREATE.
 //
 // A lost response breaks the connection before the response header is
 // complete, whatever the method, so the client gets an error rather than an
@@ -165,8 +209,8 @@ import (
 
 const service = 2
 
-// Server is a stand-in for OCI Compute and Virtual Network, safe for
-// concurrent use. Create one with [New].
+// Server is a stand-in for OCI Compute, Virtual Network and Block Volume,
+// safe for concurrent use. Create one with [New].
 type Server struct {
 	svc         *oci.Service
 	faults      *fault.Injector
@@ -181,23 +225,27 @@ type Server struct {
 	shapes          map[string]Shape
 	images          map[string]Image
 
-	mu               sync.Mutex
-	nextID           uint64
-	etags            uint64
-	macs             uint32
-	publicAddrs      uint32
-	instances        map[string]*entry[Instance]
-	attachments      map[string]*entry[VnicAttachment]
-	vnics            map[string]*entry[Vnic]
-	privateIPs       map[string]*entry[PrivateIP]
-	publicIPs        map[string]*entry[PublicIP]
-	vcns             map[string]*entry[Vcn]
-	subnets          map[string]*entry[Subnet]
-	internetGateways map[string]*entry[InternetGateway]
-	natGateways      map[string]*entry[NatGateway]
-	routeTables      map[string]*entry[RouteTable]
-	securityLists    map[string]*entry[SecurityList]
-	dhcpOptions      map[string]*entry[DhcpOptions]
+	mu                sync.Mutex
+	nextID            uint64
+	etags             uint64
+	macs              uint32
+	publicAddrs       uint32
+	instances         map[string]*entry[Instance]
+	attachments       map[string]*entry[VnicAttachment]
+	vnics             map[string]*entry[Vnic]
+	privateIPs        map[string]*entry[PrivateIP]
+	publicIPs         map[string]*entry[PublicIP]
+	vcns              map[string]*entry[Vcn]
+	subnets           map[string]*entry[Subnet]
+	internetGateways  map[string]*entry[InternetGateway]
+	natGateways       map[string]*entry[NatGateway]
+	routeTables       map[string]*entry[RouteTable]
+	securityLists     map[string]*entry[SecurityList]
+	dhcpOptions       map[string]*entry[DhcpOptions]
+	volumes           map[string]*entry[Volume]
+	bootVolumes       map[string]*entry[BootVolume]
+	volumeBackups     map[string]*entry[VolumeBackup]
+	bootVolumeBackups map[string]*entry[BootVolumeBackup]
 	// used holds each subnet's allocated private addresses.
 	used map[string]map[netip.Addr]bool
 }
@@ -264,22 +312,26 @@ func WithImage(im Image) Option {
 // New returns a server with the default shapes and no images or resources.
 func New(opts ...Option) *Server {
 	s := &Server{
-		now:              time.Now,
-		shapes:           map[string]Shape{},
-		images:           map[string]Image{},
-		instances:        map[string]*entry[Instance]{},
-		attachments:      map[string]*entry[VnicAttachment]{},
-		vnics:            map[string]*entry[Vnic]{},
-		privateIPs:       map[string]*entry[PrivateIP]{},
-		publicIPs:        map[string]*entry[PublicIP]{},
-		vcns:             map[string]*entry[Vcn]{},
-		subnets:          map[string]*entry[Subnet]{},
-		internetGateways: map[string]*entry[InternetGateway]{},
-		natGateways:      map[string]*entry[NatGateway]{},
-		routeTables:      map[string]*entry[RouteTable]{},
-		securityLists:    map[string]*entry[SecurityList]{},
-		dhcpOptions:      map[string]*entry[DhcpOptions]{},
-		used:             map[string]map[netip.Addr]bool{},
+		now:               time.Now,
+		shapes:            map[string]Shape{},
+		images:            map[string]Image{},
+		instances:         map[string]*entry[Instance]{},
+		attachments:       map[string]*entry[VnicAttachment]{},
+		vnics:             map[string]*entry[Vnic]{},
+		privateIPs:        map[string]*entry[PrivateIP]{},
+		publicIPs:         map[string]*entry[PublicIP]{},
+		vcns:              map[string]*entry[Vcn]{},
+		subnets:           map[string]*entry[Subnet]{},
+		internetGateways:  map[string]*entry[InternetGateway]{},
+		natGateways:       map[string]*entry[NatGateway]{},
+		routeTables:       map[string]*entry[RouteTable]{},
+		securityLists:     map[string]*entry[SecurityList]{},
+		dhcpOptions:       map[string]*entry[DhcpOptions]{},
+		volumes:           map[string]*entry[Volume]{},
+		bootVolumes:       map[string]*entry[BootVolume]{},
+		volumeBackups:     map[string]*entry[VolumeBackup]{},
+		bootVolumeBackups: map[string]*entry[BootVolumeBackup]{},
+		used:              map[string]map[netip.Addr]bool{},
 	}
 	for _, sh := range defaultShapes {
 		s.shapes[sh.Name] = sh
@@ -302,14 +354,15 @@ func New(opts ...Option) *Server {
 	return s
 }
 
-// ServeHTTP answers a Compute or Virtual Network REST call.
+// ServeHTTP answers a Compute, Virtual Network or Block Volume REST call.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.sweep()
 	s.svc.ServeHTTP(w, r)
 }
 
-// sweep drops the instances that have been TERMINATED longer than OCI lists
-// them, with their VNIC attachments.
+// sweep drops the instances, volumes, boot volumes and backups that have
+// been TERMINATED longer than OCI lists them, and the instances' VNIC
+// attachments.
 func (s *Server) sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -325,13 +378,21 @@ func (s *Server) expire() {
 			maps.DeleteFunc(s.attachments, func(_ string, a *entry[VnicAttachment]) bool { return a.val.InstanceID == id })
 		}
 	}
+	expireAll(s.volumes, now)
+	expireAll(s.bootVolumes, now)
+	expireAll(s.volumeBackups, now)
+	expireAll(s.bootVolumeBackups, now)
+}
+
+func expireAll[T any](m map[string]*entry[T], now time.Time) {
+	maps.DeleteFunc(m, func(_ string, e *entry[T]) bool { return oci.Expired(e.gone, now) })
 }
 
 // Region returns the region the server answers for.
 func (s *Server) Region() string { return s.region }
 
-// Host is the hostname the SDK's ComputeClient and VirtualNetworkClient call
-// in the server's region after SetRegion, such as
+// Host is the hostname the SDK's ComputeClient, VirtualNetworkClient and
+// BlockstorageClient call in the server's region after SetRegion, such as
 // iaas.us-ashburn-1.oraclecloud.com, for a test that routes OCI hostnames to
 // the stand-ins.
 func (s *Server) Host() string { return "iaas." + s.region + ".oraclecloud.com" }
@@ -373,6 +434,27 @@ func (s *Server) registerRoutes() {
 			oci.Route{Pattern: "DELETE " + base + "/{id}", Method: method + "delete", Handle: res.delete, Async: true},
 		)
 	}
+	for _, res := range []struct {
+		name                              string
+		create, get, list, update, delete func(*oci.Call) (oci.Reply, *oci.Error)
+	}{
+		{"volumes", s.createVolume, s.getVolume, s.listVolumes, s.updateVolume, s.deleteVolume},
+		{"bootVolumes", nil, s.getBootVolume, s.listBootVolumes, s.updateBootVolume, s.deleteBootVolume},
+		{"volumeBackups", s.createVolumeBackup, s.getVolumeBackup, s.listVolumeBackups, s.updateVolumeBackup, s.deleteVolumeBackup},
+		{"bootVolumeBackups", s.createBootVolumeBackup, s.getBootVolumeBackup, s.listBootVolumeBackups, s.updateBootVolumeBackup, s.deleteBootVolumeBackup},
+	} {
+		base := v + res.name
+		method := "core." + res.name + "."
+		if res.create != nil {
+			routes = append(routes, oci.Route{Pattern: "POST " + base, Method: method + "create", Handle: res.create, Retry: true, Async: true})
+		}
+		routes = append(routes,
+			oci.Route{Pattern: "GET " + base, Method: method + "list", Handle: res.list},
+			oci.Route{Pattern: "GET " + base + "/{id}", Method: method + "get", Handle: res.get},
+			oci.Route{Pattern: "PUT " + base + "/{id}", Method: method + "update", Handle: res.update},
+			oci.Route{Pattern: "DELETE " + base + "/{id}", Method: method + "delete", Handle: res.delete, Async: true},
+		)
+	}
 	s.svc.Handle(routes...)
 }
 
@@ -390,6 +472,10 @@ func (s *Server) Settle() {
 	settle(s.natGateways)
 	settle(s.routeTables)
 	settle(s.securityLists)
+	settle(s.volumes)
+	settle(s.bootVolumes)
+	settle(s.volumeBackups)
+	settle(s.bootVolumeBackups)
 }
 
 func settle[T any](m map[string]*entry[T]) {

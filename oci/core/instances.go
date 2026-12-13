@@ -36,6 +36,9 @@ type Image struct {
 	ID              string
 	DisplayName     string
 	OperatingSystem string
+	// SizeInMBs is the size of the boot volume a launch from the image makes
+	// unless it asks for another. The default is 47694, OCI's example.
+	SizeInMBs int64
 }
 
 // Instance is a compute instance.
@@ -52,6 +55,8 @@ type Instance struct {
 	ExtendedMetadata   map[string]any    `json:"extendedMetadata"`
 	LaunchMode         string            `json:"launchMode"`
 	LaunchOptions      LaunchOptions     `json:"launchOptions"`
+
+	bootVolume string
 }
 
 // ShapeConfig is an instance's size.
@@ -194,7 +199,12 @@ func (s *Server) parseLaunch(req launchRequest) (launch, *oci.Error) {
 			}
 			src.BootVolumeSizeInGBs = *sd.BootVolumeSizeInGBs
 		}
-		src.BootVolumeVpusPerGB = deref(sd.BootVolumeVpusPerGB)
+		if sd.BootVolumeVpusPerGB != nil {
+			if err := checkVpus(*sd.BootVolumeVpusPerGB, 10); err != nil {
+				return l, err
+			}
+			src.BootVolumeVpusPerGB = *sd.BootVolumeVpusPerGB
+		}
 	}
 	if src.ImageID == "" {
 		return l, oci.MissingParameter("sourceDetails.imageId")
@@ -265,7 +275,8 @@ func (s *Server) launchInstance(c *oci.Call) (oci.Reply, *oci.Error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.images[l.inst.ImageID]; !ok {
+	im, ok := s.images[l.inst.ImageID]
+	if !ok {
 		return oci.Reply{}, oci.NotFound()
 	}
 	sn, ok := s.subnets[l.subnet]
@@ -310,12 +321,13 @@ func (s *Server) launchInstance(c *oci.Call) (oci.Reply, *oci.Error) {
 		AvailabilityDomain: inst.AvailabilityDomain, InstanceID: inst.ID, SubnetID: l.subnet, vnic: vnicID,
 	}}
 	att.val.DisplayName = ""
+	s.addBootVolume(&inst, im)
 	e := &entry[Instance]{val: inst, etag: s.etag()}
 	s.instances[inst.ID], s.vnics[vnicID], s.attachments[att.val.ID] = e, vnic, att
 	reply := oci.Reply{Status: http.StatusOK, Body: inst.clone(), ETag: e.etag}
 	e.pending.Begin(s.settleAfter, func() {
 		if c.Fail != nil {
-			s.terminated(e)
+			s.terminated(e, false)
 			return
 		}
 		e.val.LifecycleState, e.etag = "RUNNING", s.etag()
@@ -326,10 +338,17 @@ func (s *Server) launchInstance(c *oci.Call) (oci.Reply, *oci.Error) {
 }
 
 // terminated finishes an instance's termination: it is TERMINATED, its VNIC
-// attachments DETACHED, and their VNICs and addresses gone. The caller holds
-// s.mu.
-func (s *Server) terminated(e *entry[Instance]) {
+// attachments DETACHED, their VNICs and addresses gone, and its boot volume
+// TERMINATED unless preserved. The caller holds s.mu.
+func (s *Server) terminated(e *entry[Instance], preserve bool) {
 	e.val.LifecycleState, e.etag, e.gone = "TERMINATED", s.etag(), s.now()
+	if bv := s.bootVolumeOf(&e.val); bv != nil {
+		bv.pending.Finish()
+		bv.val.instance = ""
+		if !preserve {
+			end(s, bv)
+		}
+	}
 	for _, a := range s.attachments {
 		if a.val.InstanceID != e.val.ID {
 			continue
@@ -440,10 +459,9 @@ func (s *Server) terminateInstance(c *oci.Call) (oci.Reply, *oci.Error) {
 	if err := oci.CheckQuery(q, "preserveBootVolume", "preserveDataVolumesCreatedAtLaunch", "recycleLevel"); err != nil {
 		return oci.Reply{}, err
 	}
-	if preserve, _, err := oci.Bool(q, "preserveBootVolume"); err != nil {
+	preserve, _, err := oci.Bool(q, "preserveBootVolume")
+	if err != nil {
 		return oci.Reply{}, err
-	} else if preserve {
-		return oci.Reply{}, oci.InvalidParameter("squall: preserving boot volumes is not supported.")
 	}
 	if _, _, err := oci.Bool(q, "preserveDataVolumesCreatedAtLaunch"); err != nil {
 		return oci.Reply{}, err
@@ -478,6 +496,11 @@ func (s *Server) terminateInstance(c *oci.Call) (oci.Reply, *oci.Error) {
 			a.val.LifecycleState, a.etag = "DETACHING", s.etag()
 		}
 	}
+	bv := s.bootVolumeOf(&e.val)
+	if bv != nil && !preserve {
+		bv.pending.Finish()
+		bv.val.LifecycleState, bv.etag = "TERMINATING", s.etag()
+	}
 	e.pending.Begin(s.settleAfter, func() {
 		if c.Fail != nil {
 			e.val.LifecycleState, e.etag = was, s.etag()
@@ -486,9 +509,12 @@ func (s *Server) terminateInstance(c *oci.Call) (oci.Reply, *oci.Error) {
 					a.val.LifecycleState, a.etag = "ATTACHED", s.etag()
 				}
 			}
+			if bv != nil && bv.val.LifecycleState == "TERMINATING" {
+				bv.val.LifecycleState, bv.etag = "AVAILABLE", s.etag()
+			}
 			return
 		}
-		s.terminated(e)
+		s.terminated(e, preserve)
 	})
 	return oci.Reply{Status: http.StatusNoContent}, nil
 }
